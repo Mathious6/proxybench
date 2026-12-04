@@ -33,7 +33,7 @@
 - Check runs on launch and after import when enabled in Settings. Settings own the target, limits, timeout and check sample.
 - Connect ends when the proxy answers CONNECT with 200. TTFB ends when origin headers arrive. Bodies are never read; connections are never reused.
 - Failed probes are dropped from percentiles and counted against OK. Growing a /24 clears its health and probe results.
-- Export writes the source lines verbatim, named by tags, country and subnet; several subnets bundle into one archive. AYCD JSON is the only other format.
+- Export formats are adapters behind one port. The text format writes source lines verbatim, named by tags, country and subnet; several subnets bundle into one archive.
 - Colour is emphasis, never a score: health uses dots, timings colour only outliers, OK colours on success ratio.
 
 ## Out Of Scope
@@ -69,7 +69,7 @@
 - One frontend module talks to Tauri. A credential-free fixture stands in for it in a plain browser, for development and screenshots.
 - App data lives in the platform app data directory as small JSON files written atomically with owner-only permissions.
 - The probe path is tokio, hyper HTTP/1 and rustls with ring. Never a high-level HTTP client there.
-- Country lookup is a direct HTTPS batch request, never through a proxy, and never blocks the table from rendering.
+- Country lookup is a direct HTTPS batch request to a geolocation service, never through a proxy, and never blocks the table from rendering.
 
 ## Technologies
 
@@ -90,7 +90,7 @@
 
 - Tests cover the domain contract: parsing, grouping, health, scheduling, timings, inventory, settings and export. No UI tests unless asked.
 - Tests live beside the code they cover, named after the behaviour.
-- Agents verify UI with the Helium browser against the dev server on the fixture: drive the screen, read console errors, check every state.
+- Verify UI in a browser against the dev server on the fixture: drive the screen, read console errors, check every state.
 - Then run the real app with `bun run tauri dev` and confirm launch, check, settings and import end to end.
 - Before handing back, run `bun run check`, `bun run build`, cargo fmt check, clippy with warnings denied and the library tests. Report actual results.
 - `bun run screenshot` refreshes the README screenshot from the fixture; it manages its own server and browser.
@@ -102,8 +102,9 @@
 - Dedicated branch and pull request. Never reset, amend, rebase, force-push or discard work without authorization.
 - Stage explicit paths only, never everything. Inspect the staged diff before committing.
 - Conventional Commits: type, scope, imperative summary. Atomic commits, one purpose each.
-- Ask the oracle agent to review the staged diff of risky changes before committing.
-- Plans stay outside the repository and outside commits. Sub-agents never share files or delegate further.
+- Every commit is signed; main rejects unverified commits.
+- Get an independent review of the staged diff for risky changes before committing.
+- Plans and working notes stay outside the repository and outside commits. Parallel workers never edit the same files.
 
 ## Release
 
@@ -123,7 +124,6 @@
 - Vite: https://vite.dev/guide/
 - hyper client connections: https://docs.rs/hyper/latest/hyper/client/conn/http1/index.html
 - rustls: https://docs.rs/rustls/latest/rustls/
-- country.is API: https://country.is
 - Simple design rules: https://martinfowler.com/bliki/BeckDesignRules.html
 - YAGNI: https://martinfowler.com/bliki/Yagni.html
 - Parse, do not validate: https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/
