@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::failure::Failures;
 use crate::health::Health;
 use crate::inventory::Bucket;
 use crate::measurement::Probe;
@@ -46,6 +47,8 @@ struct DiskHealth {
     ok: usize,
     tested: usize,
     at: u64,
+    #[serde(default)]
+    failures: serde_json::Value,
 }
 
 pub struct InventoryFile {
@@ -96,6 +99,7 @@ fn encode_bucket(bucket: &Bucket) -> DiskBucket {
             ok: health.ok,
             tested: health.tested,
             at: health.at,
+            failures: serde_json::to_value(health.failures).unwrap_or_default(),
         }),
     }
 }
@@ -152,10 +156,15 @@ fn decode_bucket(stored: DiskBucket) -> Option<Bucket> {
         _ => None,
     };
     let health = match stored.health {
-        Some(health) => Some(Health::new(health.ok, health.tested, health.at)),
+        Some(health) => Some(Health::new(
+            health.ok,
+            health.tested,
+            serde_json::from_value(health.failures).unwrap_or_default(),
+            health.at,
+        )),
         None => probe
             .as_ref()
-            .map(|probe| Health::new(probe.ok, probe.tested, probe.at)),
+            .map(|probe| Health::new(probe.ok, probe.tested, Failures::default(), probe.at)),
     };
     let mut bucket = Bucket::new(subnet, proxies, stored.country);
     bucket.probe = probe;
@@ -205,6 +214,7 @@ fn json_error(err: serde_json::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::failure::Failure;
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -271,11 +281,32 @@ mod tests {
         let (dir, file) = temp_file();
         let mut stored = bucket("192.0.2.10", Some("FR"), &["192.0.2.10:8080:user:pass"]);
         stored.probe = Some(sample_probe(3, 4));
-        stored.health = Some(Health::new(0, 2, 1_800_000_000_000));
+        let mut failures = Failures::default();
+        failures.record(Failure::Timeout);
+        failures.record(Failure::Closed);
+        stored.health = Some(Health::new(0, 2, failures, 1_800_000_000_000));
         file.save(&[stored]).unwrap();
         let loaded = file.load().unwrap();
         assert_eq!(loaded[0].probe, Some(sample_probe(3, 4)));
-        assert_eq!(loaded[0].health, Some(Health::new(0, 2, 1_800_000_000_000)));
+        assert_eq!(
+            loaded[0].health,
+            Some(Health::new(0, 2, failures, 1_800_000_000_000))
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_ignores_unknown_failure_reasons() {
+        let (dir, file) = temp_file();
+        write_json(
+            &dir,
+            r#"{"buckets":[{"cidr":"192.0.2.0/24","country":null,"proxies":["192.0.2.10:8080:user:pass"],"health":{"ok":0,"tested":1,"at":3,"failures":{"gone":1}}}]}"#,
+        );
+        let loaded = file.load().unwrap();
+        assert_eq!(
+            loaded[0].health,
+            Some(Health::new(0, 1, Failures::default(), 3))
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -313,7 +344,10 @@ mod tests {
             (probe.ok, probe.tested, probe.at),
             (2, 2, 1_700_000_000_000)
         );
-        assert_eq!(loaded[0].health, Some(Health::new(2, 2, 1_700_000_000_000)));
+        assert_eq!(
+            loaded[0].health,
+            Some(Health::new(2, 2, Failures::default(), 1_700_000_000_000))
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

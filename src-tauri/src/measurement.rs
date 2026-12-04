@@ -2,8 +2,9 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::failure::Failures;
 use crate::health::Health;
-use crate::probe::Sample;
+use crate::probe::{Outcome, Sample};
 use crate::stats::{self, milliseconds};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -22,6 +23,7 @@ pub struct Probe {
 pub struct Tally {
     tested: usize,
     ok: usize,
+    failures: Failures,
     connect: Vec<Duration>,
     ttfb: Vec<Duration>,
 }
@@ -31,17 +33,22 @@ impl Tally {
         Self::default()
     }
 
-    pub fn record(&mut self, sample: Option<Sample>) {
+    pub fn record(&mut self, outcome: Outcome) {
         self.tested += 1;
-        if let Some(sample) = sample {
-            self.ok += 1;
-            self.connect.push(sample.connect);
-            self.ttfb.push(sample.ttfb);
+        match outcome {
+            Ok(sample) => self.keep(sample),
+            Err(failure) => self.failures.record(failure),
         }
     }
 
+    fn keep(&mut self, sample: Sample) {
+        self.ok += 1;
+        self.connect.push(sample.connect);
+        self.ttfb.push(sample.ttfb);
+    }
+
     pub fn health(&self, at: u64) -> Health {
-        Health::new(self.ok, self.tested, at)
+        Health::new(self.ok, self.tested, self.failures, at)
     }
 
     pub fn probe(&self, at: u64) -> Probe {
@@ -62,10 +69,11 @@ impl Tally {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::failure::Failure;
     use crate::health::Status;
 
-    fn sample(connect: u64, ttfb: u64) -> Option<Sample> {
-        Some(Sample {
+    fn sample(connect: u64, ttfb: u64) -> Outcome {
+        Ok(Sample {
             connect: Duration::from_millis(connect),
             ttfb: Duration::from_millis(ttfb),
         })
@@ -75,7 +83,7 @@ mod tests {
     fn failures_count_as_tested_but_not_in_percentiles() {
         let mut tally = Tally::new();
         tally.record(sample(10, 20));
-        tally.record(None);
+        tally.record(Err(Failure::Timeout));
         tally.record(sample(30, 60));
         let probe = tally.probe(5);
         assert_eq!((probe.ok, probe.tested, probe.at), (2, 3, 5));
@@ -87,7 +95,7 @@ mod tests {
     #[test]
     fn all_failed_has_no_percentiles_and_dead_health() {
         let mut tally = Tally::new();
-        tally.record(None);
+        tally.record(Err(Failure::Timeout));
         let probe = tally.probe(1);
         assert_eq!(probe.connect_p50, None);
         assert_eq!(probe.ttfb_p50, None);
@@ -98,8 +106,13 @@ mod tests {
     fn health_reflects_success_ratio() {
         let mut tally = Tally::new();
         tally.record(sample(1, 2));
-        tally.record(None);
-        assert_eq!(tally.health(9).status, Status::Partial);
+        tally.record(Err(Failure::Timeout));
+        let health = tally.health(9);
+        assert_eq!(health.status, Status::Partial);
+        assert_eq!(
+            serde_json::to_value(health.failures).unwrap(),
+            serde_json::json!({"timeout": 1})
+        );
         assert_eq!(tally.probe(0).tested, 2);
     }
 }

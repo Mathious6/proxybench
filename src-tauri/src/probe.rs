@@ -15,6 +15,7 @@ use rustls::ClientConfig;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
+use crate::failure::Failure;
 use crate::proxy::ProxyLine;
 use crate::target::Target;
 
@@ -39,21 +40,23 @@ pub fn connector() -> TlsConnector {
     connector_with_roots(roots)
 }
 
+pub type Outcome = Result<Sample, Failure>;
+
 pub async fn measure(
     proxy: &ProxyLine,
     target: &Target,
     tls: &TlsConnector,
     deadline: Duration,
-) -> Option<Sample> {
+) -> Outcome {
     tokio::time::timeout(deadline, measure_inner(proxy, target, tls))
         .await
-        .ok()?
+        .unwrap_or(Err(Failure::Timeout))
 }
 
-pub async fn check(proxy: &ProxyLine, target: &Target, deadline: Duration) -> Option<Sample> {
+pub async fn check(proxy: &ProxyLine, target: &Target, deadline: Duration) -> Outcome {
     tokio::time::timeout(deadline, check_inner(proxy, target))
         .await
-        .ok()?
+        .unwrap_or(Err(Failure::Timeout))
 }
 
 fn connector_with_roots(roots: rustls::RootCertStore) -> TlsConnector {
@@ -69,13 +72,15 @@ async fn open_tunnel(
     proxy: &ProxyLine,
     target: &Target,
     started: Instant,
-) -> Option<(Response<Incoming>, Duration)> {
+) -> Result<(Response<Incoming>, Duration), Failure> {
     let addr = SocketAddr::from((proxy.host, proxy.port));
-    let stream = TcpStream::connect(addr).await.ok()?;
+    let stream = TcpStream::connect(addr)
+        .await
+        .map_err(|_| Failure::Unreachable)?;
     let _ = stream.set_nodelay(true);
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
-        .ok()?;
+        .map_err(|_| Failure::Closed)?;
     tokio::spawn(async move {
         let _ = conn.with_upgrades().await;
     });
@@ -83,38 +88,44 @@ async fn open_tunnel(
         "Basic {}",
         BASE64.encode(format!("{}:{}", proxy.username, proxy.password))
     ))
-    .ok()?;
+    .map_err(|_| Failure::Auth)?;
     let connect = Request::builder()
         .method(Method::CONNECT)
         .uri(target.authority())
         .header(HOST, target.authority())
         .header("Proxy-Authorization", auth)
         .body(Empty::<Bytes>::new())
-        .ok()?;
-    let response = sender.send_request(connect).await.ok()?;
-    if response.status() != StatusCode::OK {
-        return None;
+        .map_err(|_| Failure::Rejected)?;
+    let response = sender
+        .send_request(connect)
+        .await
+        .map_err(|_| Failure::Closed)?;
+    match response.status() {
+        StatusCode::OK => Ok((response, started.elapsed())),
+        StatusCode::PROXY_AUTHENTICATION_REQUIRED => Err(Failure::Auth),
+        _ => Err(Failure::Rejected),
     }
-    Some((response, started.elapsed()))
 }
 
-async fn check_inner(proxy: &ProxyLine, target: &Target) -> Option<Sample> {
+async fn check_inner(proxy: &ProxyLine, target: &Target) -> Outcome {
     let (_response, connect) = open_tunnel(proxy, target, Instant::now()).await?;
-    Some(Sample::connect_only(connect))
+    Ok(Sample::connect_only(connect))
 }
 
-async fn measure_inner(proxy: &ProxyLine, target: &Target, tls: &TlsConnector) -> Option<Sample> {
+async fn measure_inner(proxy: &ProxyLine, target: &Target, tls: &TlsConnector) -> Outcome {
     let started = Instant::now();
     let (response, connect) = open_tunnel(proxy, target, started).await?;
-    let upgraded = hyper::upgrade::on(response).await.ok()?;
-    let server_name = ServerName::try_from(target.host.clone()).ok()?;
+    let upgraded = hyper::upgrade::on(response)
+        .await
+        .map_err(|_| Failure::Closed)?;
+    let server_name = ServerName::try_from(target.host.clone()).map_err(|_| Failure::Tls)?;
     let tls_stream = tls
         .connect(server_name, TokioIo::new(upgraded))
         .await
-        .ok()?;
+        .map_err(|_| Failure::Tls)?;
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls_stream))
         .await
-        .ok()?;
+        .map_err(|_| Failure::Origin)?;
     tokio::spawn(async move {
         let _ = conn.await;
     });
@@ -124,11 +135,14 @@ async fn measure_inner(proxy: &ProxyLine, target: &Target, tls: &TlsConnector) -
         .header(HOST, target.host_header())
         .header("Connection", "close")
         .body(Empty::<Bytes>::new())
-        .ok()?;
-    let response = sender.send_request(request).await.ok()?;
+        .map_err(|_| Failure::Origin)?;
+    let response = sender
+        .send_request(request)
+        .await
+        .map_err(|_| Failure::Origin)?;
     let ttfb = started.elapsed();
     drop(response);
-    Some(Sample { connect, ttfb })
+    Ok(Sample { connect, ttfb })
 }
 
 #[cfg(test)]
@@ -242,14 +256,14 @@ mod tests {
             listener,
             b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n",
         ));
-        assert!(measure(
+        let outcome = measure(
             &proxy(port),
             &Target::parse("https://localhost/").unwrap(),
             &connector(),
             LONG,
         )
-        .await
-        .is_none());
+        .await;
+        assert_eq!(outcome, Err(Failure::Auth));
         server.await.unwrap();
     }
 
@@ -262,14 +276,14 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(30)).await;
         });
         let started = Instant::now();
-        assert!(measure(
+        let outcome = measure(
             &proxy(port),
             &Target::parse("https://localhost/").unwrap(),
             &connector(),
             Duration::from_millis(200),
         )
-        .await
-        .is_none());
+        .await;
+        assert_eq!(outcome, Err(Failure::Timeout));
         assert!(started.elapsed() < Duration::from_secs(2));
         server.abort();
     }
@@ -317,13 +331,31 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(reply_once(listener, b"HTTP/1.1 502 Bad Gateway\r\n\r\n"));
-        assert!(check(
+        let outcome = check(
             &proxy(port),
             &Target::parse("https://localhost/").unwrap(),
             LONG,
         )
-        .await
-        .is_none());
+        .await;
+        assert_eq!(outcome, Err(Failure::Rejected));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn check_fails_as_closed_when_the_proxy_hangs_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = read_headers(&mut stream).await;
+        });
+        let outcome = check(
+            &proxy(port),
+            &Target::parse("https://localhost/").unwrap(),
+            LONG,
+        )
+        .await;
+        assert_eq!(outcome, Err(Failure::Closed));
         server.await.unwrap();
     }
 
@@ -332,13 +364,13 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
-        assert!(check(
+        let outcome = check(
             &proxy(port),
             &Target::parse("https://localhost/").unwrap(),
             LONG,
         )
-        .await
-        .is_none());
+        .await;
+        assert_eq!(outcome, Err(Failure::Unreachable));
     }
 
     #[tokio::test]
@@ -349,13 +381,13 @@ mod tests {
             let _stream = listener.accept().await.unwrap();
             tokio::time::sleep(Duration::from_secs(30)).await;
         });
-        assert!(check(
+        let outcome = check(
             &proxy(port),
             &Target::parse("https://localhost/").unwrap(),
             Duration::from_millis(200),
         )
-        .await
-        .is_none());
+        .await;
+        assert_eq!(outcome, Err(Failure::Timeout));
         server.abort();
     }
 }

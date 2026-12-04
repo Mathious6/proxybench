@@ -7,7 +7,7 @@ use tokio::sync::{Mutex, Semaphore};
 
 use crate::cancel::Cancel;
 use crate::measurement::Tally;
-use crate::probe::Sample;
+use crate::probe::Outcome;
 use crate::proxy::ProxyLine;
 use crate::settings::Settings;
 use crate::subnet::Subnet;
@@ -55,7 +55,7 @@ pub async fn schedule<Job, Pending, OnProgress>(
 ) -> Ending
 where
     Job: Fn(ProxyLine) -> Pending + Send + Sync + 'static,
-    Pending: Future<Output = Option<Sample>> + Send,
+    Pending: Future<Output = Outcome> + Send,
     OnProgress: FnMut(Progress) + Send,
 {
     let work = round_robin(workloads);
@@ -180,6 +180,8 @@ impl RateLimit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::failure::Failure;
+    use crate::probe::Sample;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex as StdMutex;
 
@@ -265,7 +267,7 @@ mod tests {
                 let started = observed.clone();
                 async move {
                     started.lock().unwrap().push(label(&proxy).to_string());
-                    Some(ok_sample())
+                    Ok(ok_sample())
                 }
             },
             |_| {},
@@ -291,9 +293,9 @@ mod tests {
             Cancel::new(),
             |proxy| async move {
                 if label(&proxy) == "fail" {
-                    None
+                    Err(Failure::Timeout)
                 } else {
-                    Some(ok_sample())
+                    Ok(ok_sample())
                 }
             },
             move |progress| observed.lock().unwrap().push(progress),
@@ -330,7 +332,7 @@ mod tests {
                     peak.fetch_max(now, Ordering::SeqCst);
                     tokio::time::sleep(Duration::from_millis(40)).await;
                     current.fetch_sub(1, Ordering::SeqCst);
-                    Some(ok_sample())
+                    Ok(ok_sample())
                 }
             },
             |_| {},
@@ -360,7 +362,7 @@ mod tests {
                 if label(&proxy) == "slow" {
                     tokio::time::sleep(Duration::from_secs(30)).await;
                 }
-                Some(ok_sample())
+                Ok(ok_sample())
             },
             move |progress| {
                 record(progress);
@@ -387,7 +389,7 @@ mod tests {
             cancel,
             move |_| {
                 counted.fetch_add(1, Ordering::SeqCst);
-                async { Some(ok_sample()) }
+                async { Ok(ok_sample()) }
             },
             |_| {},
         )
@@ -402,7 +404,7 @@ mod tests {
             Vec::new(),
             limits(8),
             Cancel::new(),
-            |_| async { Some(ok_sample()) },
+            |_| async { Ok(ok_sample()) },
             |_| {},
         )
         .await;

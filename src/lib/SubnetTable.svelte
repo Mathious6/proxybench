@@ -2,7 +2,7 @@
   import type { SubnetRow } from "./ipc";
   import HealthDot from "./HealthDot.svelte";
   import TagsCell from "./TagsCell.svelte";
-  import { DASH, count, okTone, p50Tone, p95Tone, stamp, stampTitle, timing } from "./format";
+  import { DASH, count, failureTitle, okTone, p50Tone, p95Tone, stamp, stampTitle, timing } from "./format";
   import { healthKey, type Gesture, type SortKey, type View } from "./view.svelte";
 
   type Column = { key: SortKey; label: string; align: "start" | "end"; tone: "muted" | "faint" };
@@ -200,7 +200,7 @@
         {#each columns as column (column.key)}
           <td
             class="{column.align} {tone(row, column.key)}"
-            title={column.key === "lastProbe" ? stampTitle(row.probe?.at ?? null) : undefined}
+            title={column.key === "lastProbe" ? stampTitle(row.probe?.at ?? null) : column.key === "ok" ? failureTitle(row) : undefined}
           >
             {text(row, column.key)}
           </td>
