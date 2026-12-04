@@ -6,7 +6,7 @@ use crate::inventory_file::InventoryFile;
 use crate::notes::{Notes, NotesFile};
 use crate::settings::{Settings, SettingsFile};
 use crate::slot::RunSlot;
-use crate::wire::SubnetRow;
+use crate::wire::{OwnerBook, OwnerView, SubnetRow};
 
 const INVENTORY_FILE: &str = "proxies.json";
 const NOTES_FILE: &str = "tags.json";
@@ -49,14 +49,26 @@ impl AppState {
         Ok(SubnetRow::list(&inventory.buckets(), &notes))
     }
 
+    pub fn owner_book(&self) -> Result<OwnerBook, String> {
+        let inventory = self.inventory()?;
+        let notes = self.notes()?;
+        Ok(OwnerBook {
+            owners: OwnerView::list(&notes),
+            rows: SubnetRow::list(&inventory.buckets(), &notes),
+        })
+    }
+
     pub fn notes(&self) -> Result<MutexGuard<'_, Notes>, String> {
         self.notes.lock().map_err(|_| UNAVAILABLE.to_string())
     }
 
-    pub fn update_notes<R>(&self, change: impl FnOnce(&mut Notes) -> R) -> Result<R, String> {
+    pub fn update_notes<R>(
+        &self,
+        change: impl FnOnce(&mut Notes) -> Result<R, String>,
+    ) -> Result<R, String> {
         let mut notes = self.notes()?;
         let mut candidate = notes.clone();
-        let result = change(&mut candidate);
+        let result = change(&mut candidate)?;
         self.notes_file.save(&candidate)?;
         *notes = candidate;
         Ok(result)

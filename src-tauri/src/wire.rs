@@ -1,10 +1,11 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::country::Country;
 use crate::health::Health;
 use crate::inventory::Bucket;
 use crate::measurement::Probe;
 use crate::notes::Notes;
+use crate::owner::{Webhook, WebhookChange};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,6 +13,7 @@ pub struct SubnetRow {
     pub cidr: String,
     pub country: Option<Country>,
     pub quantity: usize,
+    pub owner: Option<String>,
     pub tags: Vec<String>,
     pub health: Option<Health>,
     pub probe: Option<Probe>,
@@ -23,6 +25,9 @@ impl SubnetRow {
         Self {
             country: bucket.country.clone(),
             quantity: bucket.proxies.len(),
+            owner: notes
+                .owner_of(bucket.subnet)
+                .map(|name| name.as_str().to_string()),
             tags: notes
                 .tags(bucket.subnet)
                 .iter()
@@ -39,6 +44,52 @@ impl SubnetRow {
             .iter()
             .map(|bucket| Self::new(bucket, notes))
             .collect()
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerView {
+    pub name: String,
+    pub webhook_host: Option<String>,
+    pub subnets: usize,
+}
+
+impl OwnerView {
+    pub fn list(notes: &Notes) -> Vec<Self> {
+        notes
+            .owners()
+            .iter()
+            .map(|owner| Self {
+                name: owner.name.as_str().to_string(),
+                webhook_host: owner.webhook.as_ref().map(|hook| hook.host().to_string()),
+                subnets: notes.subnets_of(&owner.name),
+            })
+            .collect()
+    }
+}
+
+#[derive(Serialize)]
+pub struct OwnerBook {
+    pub owners: Vec<OwnerView>,
+    pub rows: Vec<SubnetRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum WebhookEdit {
+    Keep,
+    Clear,
+    Set { url: String },
+}
+
+impl WebhookEdit {
+    pub fn parse(self) -> Result<WebhookChange, String> {
+        Ok(match self {
+            Self::Keep => WebhookChange::Keep,
+            Self::Clear => WebhookChange::Clear,
+            Self::Set { url } => WebhookChange::Set(Webhook::parse(&url)?),
+        })
     }
 }
 
@@ -112,6 +163,7 @@ mod tests {
                 "cidr": "192.0.2.0/24",
                 "country": "FR",
                 "quantity": 1,
+                "owner": null,
                 "tags": ["isp"],
                 "health": null,
                 "probe": null
@@ -126,6 +178,41 @@ mod tests {
         let json = serde_json::to_value(SubnetRow::new(&checked, &Notes::default())).unwrap();
         assert_eq!(json["health"]["status"], "alive");
         assert_eq!(json["health"]["at"], 9);
+    }
+
+    #[test]
+    fn owner_views_carry_the_webhook_host_but_never_its_url() {
+        let mut notes = Notes::default();
+        let name = crate::owner::OwnerName::parse("owner-a").unwrap();
+        let hook = Webhook::parse("https://hooks.example.com/api/webhooks/1/secret-token").unwrap();
+        notes.add_owner(name.clone(), Some(hook)).unwrap();
+        notes.assign(&[bucket().subnet], Some(&name)).unwrap();
+        let owners = serde_json::to_string(&OwnerView::list(&notes)).unwrap();
+        let row = serde_json::to_string(&SubnetRow::new(&bucket(), &notes)).unwrap();
+        assert_eq!(
+            owners,
+            r#"[{"name":"owner-a","webhookHost":"hooks.example.com","subnets":1}]"#
+        );
+        assert!(row.contains(r#""owner":"owner-a""#));
+        assert!(!owners.contains("secret-token") && !row.contains("secret-token"));
+    }
+
+    #[test]
+    fn webhook_edits_parse_from_their_kind() {
+        let edit = |json: &str| serde_json::from_str::<WebhookEdit>(json).unwrap().parse();
+        assert!(matches!(
+            edit(r#"{"kind":"keep"}"#),
+            Ok(WebhookChange::Keep)
+        ));
+        assert!(matches!(
+            edit(r#"{"kind":"clear"}"#),
+            Ok(WebhookChange::Clear)
+        ));
+        assert!(matches!(
+            edit(r#"{"kind":"set","url":"https://hooks.example.com/x"}"#),
+            Ok(WebhookChange::Set(_))
+        ));
+        assert!(edit(r#"{"kind":"set","url":"http://hooks.example.com/x"}"#).is_err());
     }
 
     #[test]

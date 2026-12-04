@@ -6,11 +6,13 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::export::{self, ExportFormat, Exported, FormatSheet};
 use crate::import;
 use crate::inventory;
+use crate::notes::Notes;
+use crate::owner::{OwnerName, Webhook};
 use crate::settings::{Settings, SettingsSheet};
 use crate::state::AppState;
 use crate::subnet::Subnet;
 use crate::tag::Tag;
-use crate::wire::{ImportReport, RunProgress, RunSummary, SubnetRow};
+use crate::wire::{ImportReport, OwnerBook, RunProgress, RunSummary, SubnetRow, WebhookEdit};
 use crate::workflow;
 
 const PROGRESS_EVENT: &str = "run-progress";
@@ -39,14 +41,63 @@ pub async fn set_tags(
     off_main(&app, move |state| {
         state.update_notes(|notes| {
             notes.set_tags(subnet, tags);
-            notes
+            Ok(notes
                 .tags(subnet)
                 .iter()
                 .map(|tag| tag.as_str().to_string())
-                .collect()
+                .collect())
         })
     })
     .await
+}
+
+#[tauri::command]
+pub async fn owners(app: AppHandle) -> Result<OwnerBook, String> {
+    off_main(&app, |state| state.owner_book()).await
+}
+
+#[tauri::command]
+pub async fn add_owner(
+    name: String,
+    webhook: Option<String>,
+    app: AppHandle,
+) -> Result<OwnerBook, String> {
+    let name = OwnerName::parse(&name)?;
+    let webhook = webhook
+        .filter(|raw| !raw.trim().is_empty())
+        .map(|raw| Webhook::parse(&raw))
+        .transpose()?;
+    change_owners(&app, move |notes| notes.add_owner(name, webhook)).await
+}
+
+#[tauri::command]
+pub async fn edit_owner(
+    current: String,
+    name: String,
+    webhook: WebhookEdit,
+    app: AppHandle,
+) -> Result<OwnerBook, String> {
+    let current = OwnerName::parse(&current)?;
+    let name = OwnerName::parse(&name)?;
+    let webhook = webhook.parse()?;
+    change_owners(&app, move |notes| notes.edit_owner(&current, name, webhook)).await
+}
+
+#[tauri::command]
+pub async fn delete_owner(name: String, app: AppHandle) -> Result<OwnerBook, String> {
+    let name = OwnerName::parse(&name)?;
+    change_owners(&app, move |notes| notes.delete_owner(&name)).await
+}
+
+#[tauri::command]
+pub async fn assign_owner(
+    cidrs: Vec<String>,
+    owner: Option<String>,
+    app: AppHandle,
+) -> Result<OwnerBook, String> {
+    let subnets: Vec<Subnet> = inventory::parse_subnets(&cidrs)?.into_iter().collect();
+    let owner = owner.as_deref().map(OwnerName::parse).transpose()?;
+    change_owners(&app, move |notes| notes.assign(&subnets, owner.as_ref())).await
 }
 
 #[tauri::command]
@@ -54,7 +105,10 @@ pub async fn remove(cidrs: Vec<String>, app: AppHandle) -> Result<Vec<SubnetRow>
     let subnets: Vec<Subnet> = inventory::parse_subnets(&cidrs)?.into_iter().collect();
     off_main(&app, move |state| {
         state.update_inventory(|inventory| inventory.remove(&subnets))?;
-        state.update_notes(|notes| notes.forget(&subnets))?;
+        state.update_notes(|notes| {
+            notes.forget(&subnets);
+            Ok(())
+        })?;
         state.rows()
     })
     .await
@@ -133,6 +187,17 @@ where
     tauri::async_runtime::spawn_blocking(move || work(&app.state::<AppState>()))
         .await
         .map_err(|err| err.to_string())?
+}
+
+async fn change_owners(
+    app: &AppHandle,
+    change: impl FnOnce(&mut Notes) -> Result<(), String> + Send + 'static,
+) -> Result<OwnerBook, String> {
+    off_main(app, move |state| {
+        state.update_notes(change)?;
+        state.owner_book()
+    })
+    .await
 }
 
 fn locate_in_background(app: &AppHandle, hosts: Vec<Ipv4Addr>) {

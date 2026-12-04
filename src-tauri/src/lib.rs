@@ -11,6 +11,7 @@ mod inventory;
 mod inventory_file;
 mod measurement;
 mod notes;
+mod owner;
 mod probe;
 mod proxy;
 mod run;
@@ -44,6 +45,11 @@ pub fn run() {
             commands::rows,
             commands::import_paths,
             commands::set_tags,
+            commands::owners,
+            commands::add_owner,
+            commands::edit_owner,
+            commands::delete_owner,
+            commands::assign_owner,
             commands::remove,
             commands::settings,
             commands::save_settings,

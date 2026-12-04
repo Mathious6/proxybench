@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::inventory::Bucket;
 use crate::notes::Notes;
+use crate::owner::OwnerName;
 use crate::proxy::ProxyLine;
 use crate::secure_file;
 use crate::subnet::Subnet;
@@ -106,7 +107,13 @@ pub fn export(
     }
     let listings: Vec<Listing> = buckets
         .iter()
-        .map(|bucket| Listing::new(bucket, notes.tags(bucket.subnet)))
+        .map(|bucket| {
+            Listing::new(
+                bucket,
+                notes.owner_of(bucket.subnet),
+                notes.tags(bucket.subnet),
+            )
+        })
         .collect();
     let artifact = format.render(&listings)?;
     let target = match format.destination() {
@@ -127,8 +134,8 @@ pub fn export(
 }
 
 impl<'a> Listing<'a> {
-    fn new(bucket: &'a Bucket, tags: &[Tag]) -> Self {
-        let stem = tag_stem(tags);
+    fn new(bucket: &'a Bucket, owner: Option<&OwnerName>, tags: &[Tag]) -> Self {
+        let stem = name_stem(owner, tags);
         let country = bucket.country.as_deref().map(str::to_owned);
         let ip = bucket.subnet.network();
         let qty = bucket.proxies.len();
@@ -147,16 +154,24 @@ impl<'a> Listing<'a> {
     }
 }
 
-fn tag_stem(tags: &[Tag]) -> Option<String> {
-    let parts: Vec<String> = tags
+fn name_stem(owner: Option<&OwnerName>, tags: &[Tag]) -> Option<String> {
+    let tags: Vec<String> = tags
         .iter()
         .map(|tag| sanitize(tag.as_str()))
         .filter(|part| !part.is_empty())
         .collect();
+    let parts: Vec<String> = [
+        owner.map(|name| sanitize(name.as_str())),
+        Some(tags.join("-")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|part| !part.is_empty())
+    .collect();
     if parts.is_empty() {
         None
     } else {
-        Some(parts.join("-"))
+        Some(parts.join("_"))
     }
 }
 
@@ -222,7 +237,7 @@ pub(crate) mod tests {
     pub fn listings<'a>(buckets: &'a [Bucket], tags: &[Tag]) -> Vec<Listing<'a>> {
         buckets
             .iter()
-            .map(|bucket| Listing::new(bucket, tags))
+            .map(|bucket| Listing::new(bucket, None, tags))
             .collect()
     }
 
@@ -251,6 +266,16 @@ pub(crate) mod tests {
         let named = listings(&buckets, &[]);
         assert_eq!(named[0].name, "XX_192.0.2.0_24_1");
         assert_eq!(named[1].name, "FR_198.51.100.0_24_1");
+    }
+
+    #[test]
+    fn listing_name_leads_with_the_owner_before_tags() {
+        let buckets = [bucket("203.0.113.2", 42)];
+        let owner = OwnerName::parse("Owner A").unwrap();
+        let tagged = Listing::new(&buckets[0], Some(&owner), &tags(&["isp", "mobile"]));
+        assert_eq!(tagged.name, "owner-a_isp-mobile_FR_203.0.113.0_24_42");
+        let untagged = Listing::new(&buckets[0], Some(&owner), &[]);
+        assert_eq!(untagged.name, "owner-a_FR_203.0.113.0_24_42");
     }
 
     #[test]
