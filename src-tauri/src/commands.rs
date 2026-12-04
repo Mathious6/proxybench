@@ -37,13 +37,14 @@ pub async fn set_tags(
     let subnet = Subnet::parse_cidr(&cidr).ok_or("Unknown subnet.")?;
     let tags: Vec<Tag> = tags.iter().filter_map(|raw| Tag::parse(raw)).collect();
     off_main(&app, move |state| {
-        let mut book = state.tags()?;
-        book.set(subnet, tags)?;
-        Ok(book
-            .get(subnet)
-            .iter()
-            .map(|tag| tag.as_str().to_string())
-            .collect())
+        state.update_notes(|notes| {
+            notes.set_tags(subnet, tags);
+            notes
+                .tags(subnet)
+                .iter()
+                .map(|tag| tag.as_str().to_string())
+                .collect()
+        })
     })
     .await
 }
@@ -53,6 +54,7 @@ pub async fn remove(cidrs: Vec<String>, app: AppHandle) -> Result<Vec<SubnetRow>
     let subnets: Vec<Subnet> = inventory::parse_subnets(&cidrs)?.into_iter().collect();
     off_main(&app, move |state| {
         state.update_inventory(|inventory| inventory.remove(&subnets))?;
+        state.update_notes(|notes| notes.forget(&subnets))?;
         state.rows()
     })
     .await
@@ -117,7 +119,7 @@ pub async fn export(
 ) -> Result<Exported, String> {
     off_main(&app, move |state| {
         let buckets = state.inventory()?.scope(cidrs)?;
-        export::export(format, &path, &buckets, &*state.tags()?)
+        export::export(format, &path, &buckets, &*state.notes()?)
     })
     .await
 }

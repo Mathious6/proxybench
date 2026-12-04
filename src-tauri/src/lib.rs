@@ -10,6 +10,7 @@ mod import;
 mod inventory;
 mod inventory_file;
 mod measurement;
+mod notes;
 mod probe;
 mod proxy;
 mod run;

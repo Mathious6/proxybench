@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::inventory::Bucket;
+use crate::notes::Notes;
 use crate::proxy::ProxyLine;
 use crate::secure_file;
 use crate::subnet::Subnet;
-use crate::tag::{Tag, TagBook};
+use crate::tag::Tag;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,14 +99,14 @@ pub fn export(
     format: ExportFormat,
     path: &Path,
     buckets: &[Bucket],
-    tags: &TagBook,
+    notes: &Notes,
 ) -> Result<Exported, String> {
     if buckets.is_empty() {
         return Err("Import proxies before exporting.".into());
     }
     let listings: Vec<Listing> = buckets
         .iter()
-        .map(|bucket| Listing::new(bucket, tags.get(bucket.subnet)))
+        .map(|bucket| Listing::new(bucket, notes.tags(bucket.subnet)))
         .collect();
     let artifact = format.render(&listings)?;
     let target = match format.destination() {
@@ -276,7 +277,7 @@ pub(crate) mod tests {
     #[test]
     fn export_rejects_an_empty_scope() {
         let dir = temp_dir();
-        let book = TagBook::load(dir.join("tags.json")).unwrap();
+        let book = Notes::default();
         assert!(export(ExportFormat::Text, &dir, &[], &book).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -284,7 +285,7 @@ pub(crate) mod tests {
     #[test]
     fn export_to_a_folder_names_the_file_after_the_scope() {
         let dir = temp_dir();
-        let book = TagBook::load(dir.join("tags.json")).unwrap();
+        let book = Notes::default();
         let exported = export(
             ExportFormat::Text,
             &dir.join("out"),
@@ -306,7 +307,7 @@ pub(crate) mod tests {
     #[test]
     fn export_to_a_file_appends_the_format_extension() {
         let dir = temp_dir();
-        let book = TagBook::load(dir.join("tags.json")).unwrap();
+        let book = Notes::default();
         let exported = export(
             ExportFormat::Aycd,
             &dir.join("list.txt"),
@@ -332,7 +333,7 @@ pub(crate) mod tests {
             .mode(0o644)
             .open(&path)
             .unwrap();
-        let book = TagBook::load(dir.join("tags.json")).unwrap();
+        let book = Notes::default();
         export(ExportFormat::Text, &dir, &[bucket("192.0.2.10", 1)], &book).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);

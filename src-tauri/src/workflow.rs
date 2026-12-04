@@ -168,13 +168,13 @@ impl<'a, O: RunObserver> Pace<'a, O> {
 
     fn flush(&mut self, progress: &Progress) {
         let rows = {
-            let (Ok(inventory), Ok(tags)) = (self.state.inventory(), self.state.tags()) else {
+            let (Ok(inventory), Ok(notes)) = (self.state.inventory(), self.state.notes()) else {
                 return;
             };
             self.dirty
                 .iter()
                 .filter_map(|subnet| inventory.get(*subnet))
-                .map(|bucket| SubnetRow::new(bucket, &tags))
+                .map(|bucket| SubnetRow::new(bucket, &notes))
                 .collect()
         };
         self.dirty.clear();
@@ -198,14 +198,14 @@ fn summarize(
 ) -> Result<RunSummary, String> {
     state.persist_inventory()?;
     let inventory = state.inventory()?;
-    let tags = state.tags()?;
+    let notes = state.notes()?;
     let mut rows = Vec::new();
     let mut changes = Vec::new();
     for before in scope {
         let Some(after) = inventory.get(before.subnet) else {
             continue;
         };
-        rows.push(SubnetRow::new(after, &tags));
+        rows.push(SubnetRow::new(after, &notes));
         if after.revision != before.revision {
             continue;
         }
