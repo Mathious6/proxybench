@@ -69,6 +69,7 @@
 - One frontend module talks to Tauri. A credential-free fixture stands in for it in a plain browser, for development and screenshots.
 - App data lives in the platform app data directory as small JSON files written atomically with owner-only permissions.
 - The probe path is tokio, hyper HTTP/1 and rustls with ring. Never a high-level HTTP client there.
+- Runs report through one observer port: coalesced progress, then a final report of health changes. Notifiers are further observers, never calls inside the run.
 - Country lookup is a direct HTTPS batch request to a geolocation service, never through a proxy, and never blocks the table from rendering.
 
 ## Technologies

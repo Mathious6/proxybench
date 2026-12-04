@@ -214,7 +214,7 @@ export function fixtureBackend(): Backend {
         replace(next);
         done.push(next);
         const rate = done.length / ((Date.now() - begun) / 1000);
-        emit({ kind: "check", done: done.length, total: targets.length, etaSeconds: Math.round((targets.length - done.length) / rate), row: next });
+        emit({ kind: "check", done: done.length, total: targets.length, etaSeconds: Math.round((targets.length - done.length) / rate), rows: [next] });
       }
       return done;
     });
@@ -254,7 +254,7 @@ export function fixtureBackend(): Backend {
         done.push(next);
         proxies += row.quantity;
         const rate = proxies / ((Date.now() - begun) / 1000);
-        emit({ kind: "probe", done: proxies, total, etaSeconds: Math.round((total - proxies) / rate), row: next });
+        emit({ kind: "probe", done: proxies, total, etaSeconds: Math.round((total - proxies) / rate), rows: [next] });
       }
       return done;
     });

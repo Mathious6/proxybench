@@ -65,7 +65,7 @@ pub struct RunProgress {
     pub done: usize,
     pub total: usize,
     pub eta_seconds: Option<u64>,
-    pub row: SubnetRow,
+    pub rows: Vec<SubnetRow>,
 }
 
 #[derive(Serialize)]

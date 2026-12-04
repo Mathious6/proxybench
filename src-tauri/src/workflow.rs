@@ -1,21 +1,51 @@
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
 use crate::clock;
 use crate::country;
+use crate::health::Status;
 use crate::inventory::Bucket;
 use crate::probe;
 use crate::run::{self, Ending, Limits, Progress, Workload};
 use crate::sample;
 use crate::slot::RunGuard;
 use crate::state::AppState;
+use crate::subnet::Subnet;
 use crate::wire::{RunKind, RunProgress, RunSummary, SubnetRow};
 
-pub async fn check<Emit>(
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+pub trait RunObserver: Sync {
+    fn progress(&self, progress: RunProgress);
+
+    fn finished(&self, _report: &RunReport) {}
+}
+
+impl<F: Fn(RunProgress) + Sync> RunObserver for F {
+    fn progress(&self, progress: RunProgress) {
+        self(progress)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunReport {
+    pub kind: RunKind,
+    pub stopped: bool,
+    pub changes: Vec<HealthChange>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HealthChange {
+    pub subnet: Subnet,
+    pub from: Option<Status>,
+    pub to: Status,
+}
+
+pub async fn check(
     state: &AppState,
     cidrs: Option<Vec<String>>,
-    emit: Emit,
-) -> Result<RunSummary, String>
-where
-    Emit: Fn(RunProgress) + Send + Sync,
-{
+    observer: &impl RunObserver,
+) -> Result<RunSummary, String> {
     let guard = state.slot.begin_check()?;
     let settings = state.settings()?;
     let buckets = state.inventory()?.scope(cidrs)?;
@@ -28,6 +58,7 @@ where
         .collect();
     let target = settings.target.clone();
     let timeout = settings.timeout();
+    let mut pace = Pace::new(state, RunKind::Check, observer);
     let ending = run::schedule(
         workloads,
         Limits::from(&settings),
@@ -36,20 +67,17 @@ where
             let target = target.clone();
             async move { probe::check(&proxy, &target, timeout).await }
         },
-        |progress| record(state, RunKind::Check, progress, &emit),
+        |progress| pace.record(progress),
     )
     .await;
-    summarize(state, RunKind::Check, &buckets, ending)
+    summarize(state, RunKind::Check, &buckets, ending, observer)
 }
 
-pub async fn probe<Emit>(
+pub async fn probe(
     state: &AppState,
     cidrs: Option<Vec<String>>,
-    emit: Emit,
-) -> Result<RunSummary, String>
-where
-    Emit: Fn(RunProgress) + Send + Sync,
-{
+    observer: &impl RunObserver,
+) -> Result<RunSummary, String> {
     let guard = state.slot.begin_probe().await?;
     let settings = state.settings()?;
     let buckets = state.inventory()?.scope(cidrs)?;
@@ -57,7 +85,7 @@ where
         return Err("Import proxies before probing.".into());
     }
     if !refresh_countries(state, &buckets, &guard).await? {
-        return summarize(state, RunKind::Probe, &buckets, Ending::Stopped);
+        return summarize(state, RunKind::Probe, &buckets, Ending::Stopped, observer);
     }
     let workloads = buckets
         .iter()
@@ -69,6 +97,7 @@ where
     let target = settings.target.clone();
     let timeout = settings.timeout();
     let tls = probe::connector();
+    let mut pace = Pace::new(state, RunKind::Probe, observer);
     let ending = run::schedule(
         workloads,
         Limits::from(&settings),
@@ -78,10 +107,10 @@ where
             let tls = tls.clone();
             async move { probe::measure(&proxy, &target, &tls, timeout).await }
         },
-        |progress| record(state, RunKind::Probe, progress, &emit),
+        |progress| pace.record(progress),
     )
     .await;
-    summarize(state, RunKind::Probe, &buckets, ending)
+    summarize(state, RunKind::Probe, &buckets, ending, observer)
 }
 
 async fn refresh_countries(
@@ -102,37 +131,69 @@ async fn refresh_countries(
     Ok(true)
 }
 
-fn record<Emit>(state: &AppState, kind: RunKind, progress: Progress, emit: &Emit)
-where
-    Emit: Fn(RunProgress),
-{
-    let Some(row) = apply(state, kind, &progress) else {
-        return;
-    };
-    emit(RunProgress {
-        kind,
-        done: progress.done,
-        total: progress.total,
-        eta_seconds: progress.eta_seconds,
-        row,
-    });
+struct Pace<'a, O: RunObserver> {
+    state: &'a AppState,
+    kind: RunKind,
+    observer: &'a O,
+    dirty: BTreeSet<Subnet>,
+    last: Option<Instant>,
 }
 
-fn apply(state: &AppState, kind: RunKind, progress: &Progress) -> Option<SubnetRow> {
-    let at = clock::now_ms();
-    let mut inventory = state.inventory().ok()?;
-    match kind {
-        RunKind::Check => inventory.record_check(progress.subnet, progress.tally.health(at)),
-        RunKind::Probe => inventory.record_probe(
-            progress.subnet,
-            progress.tally.probe(at),
-            progress.tally.health(at),
-        ),
+impl<'a, O: RunObserver> Pace<'a, O> {
+    fn new(state: &'a AppState, kind: RunKind, observer: &'a O) -> Self {
+        Self {
+            state,
+            kind,
+            observer,
+            dirty: BTreeSet::new(),
+            last: None,
+        }
     }
-    let tags = state.tags().ok()?;
-    inventory
-        .get(progress.subnet)
-        .map(|bucket| SubnetRow::new(bucket, &tags))
+
+    fn record(&mut self, progress: Progress) {
+        let at = clock::now_ms();
+        let Ok(mut inventory) = self.state.inventory() else {
+            return;
+        };
+        match self.kind {
+            RunKind::Check => inventory.record_check(progress.subnet, progress.tally.health(at)),
+            RunKind::Probe => inventory.record_probe(
+                progress.subnet,
+                progress.tally.probe(at),
+                progress.tally.health(at),
+            ),
+        }
+        drop(inventory);
+        self.dirty.insert(progress.subnet);
+        let due = self
+            .last
+            .is_none_or(|last| last.elapsed() >= PROGRESS_INTERVAL);
+        if due || progress.done == progress.total {
+            self.flush(&progress);
+        }
+    }
+
+    fn flush(&mut self, progress: &Progress) {
+        let rows = {
+            let (Ok(inventory), Ok(tags)) = (self.state.inventory(), self.state.tags()) else {
+                return;
+            };
+            self.dirty
+                .iter()
+                .filter_map(|subnet| inventory.get(*subnet))
+                .map(|bucket| SubnetRow::new(bucket, &tags))
+                .collect()
+        };
+        self.dirty.clear();
+        self.last = Some(Instant::now());
+        self.observer.progress(RunProgress {
+            kind: self.kind,
+            done: progress.done,
+            total: progress.total,
+            eta_seconds: progress.eta_seconds,
+            rows,
+        });
+    }
 }
 
 fn summarize(
@@ -140,18 +201,38 @@ fn summarize(
     kind: RunKind,
     scope: &[Bucket],
     ending: Ending,
+    observer: &impl RunObserver,
 ) -> Result<RunSummary, String> {
     state.persist_inventory()?;
     let inventory = state.inventory()?;
     let tags = state.tags()?;
-    let rows = scope
-        .iter()
-        .filter_map(|bucket| inventory.get(bucket.subnet))
-        .map(|bucket| SubnetRow::new(bucket, &tags))
-        .collect();
+    let mut rows = Vec::new();
+    let mut changes = Vec::new();
+    for before in scope {
+        let Some(after) = inventory.get(before.subnet) else {
+            continue;
+        };
+        rows.push(SubnetRow::new(after, &tags));
+        let from = before.health.map(|health| health.status);
+        if let Some(to) = after.health.map(|health| health.status) {
+            if from != Some(to) {
+                changes.push(HealthChange {
+                    subnet: before.subnet,
+                    from,
+                    to,
+                });
+            }
+        }
+    }
+    let stopped = ending == Ending::Stopped;
+    observer.finished(&RunReport {
+        kind,
+        stopped,
+        changes,
+    });
     Ok(RunSummary {
         kind,
-        stopped: ending == Ending::Stopped,
+        stopped,
         rows,
     })
 }
@@ -248,7 +329,7 @@ mod tests {
         ];
         stock(&state, &ports);
         let events = Mutex::new(Vec::new());
-        let summary = check(&state, None, |progress| {
+        let summary = check(&state, None, &|progress| {
             events.lock().unwrap().push(progress)
         })
         .await
@@ -264,8 +345,71 @@ mod tests {
         assert!(summary.rows[0].probe.is_none());
         let events = events.lock().unwrap();
         assert_eq!(events.len(), 2);
-        assert_eq!(events[0].row.health.unwrap().tested, 1);
+        assert_eq!(events[0].rows[0].health.unwrap().tested, 1);
         assert_eq!((events[1].done, events[1].total), (2, 2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn progress_is_coalesced_and_ends_on_the_last_sample() {
+        let (dir, state) = temp_state();
+        let settings: Settings = serde_json::from_str(
+            r#"{"target":"https://localhost/","timeoutSeconds":2,"checkSample":10}"#,
+        )
+        .unwrap();
+        state.replace_settings(settings).unwrap();
+        let mut ports = Vec::new();
+        for _ in 0..10 {
+            ports.push(proxy_port(b"HTTP/1.1 200 Connection Established\r\n\r\n").await);
+        }
+        stock(&state, &ports);
+        let events = Mutex::new(Vec::new());
+        check(&state, None, &|progress| {
+            events.lock().unwrap().push(progress)
+        })
+        .await
+        .unwrap();
+        let events = events.lock().unwrap();
+        assert!(events.len() < 10, "{} events", events.len());
+        let last = events.last().unwrap();
+        assert_eq!((last.done, last.total), (10, 10));
+        assert_eq!(last.rows[0].health.unwrap().tested, 10);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct Reports(Mutex<Vec<RunReport>>);
+
+    impl RunObserver for Reports {
+        fn progress(&self, _progress: RunProgress) {}
+
+        fn finished(&self, report: &RunReport) {
+            self.0.lock().unwrap().push(report.clone());
+        }
+    }
+
+    #[tokio::test]
+    async fn finished_reports_health_changes_only() {
+        let (dir, state) = temp_state();
+        let port = proxy_port(b"HTTP/1.1 200 Connection Established\r\n\r\n").await;
+        stock(&state, &[port]);
+        let reports = Reports(Mutex::new(Vec::new()));
+        check(&state, None, &reports).await.unwrap();
+        check(&state, None, &reports).await.unwrap();
+        let reports = reports.0.into_inner().unwrap();
+        let subnet = Subnet::from_host(Ipv4Addr::LOCALHOST);
+        assert_eq!(
+            reports[0].changes,
+            vec![HealthChange {
+                subnet,
+                from: None,
+                to: Status::Alive
+            }]
+        );
+        assert!(reports[1].changes.is_empty());
+        assert_eq!(
+            (reports[1].kind, reports[1].stopped),
+            (RunKind::Check, false)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -274,7 +418,7 @@ mod tests {
         let (dir, state) = temp_state();
         let port = proxy_port(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n").await;
         stock(&state, &[port]);
-        let summary = check(&state, None, |_| {}).await.unwrap();
+        let summary = check(&state, None, &|_| {}).await.unwrap();
         assert_eq!(summary.rows[0].health.unwrap().status, Status::Dead);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -301,7 +445,7 @@ mod tests {
             state.slot.stop();
         };
         let started = std::time::Instant::now();
-        let (summary, _) = tokio::join!(check(&state, None, |_| {}), stopper);
+        let (summary, _) = tokio::join!(check(&state, None, &|_| {}), stopper);
         let summary = summary.unwrap();
         assert!(started.elapsed() < Duration::from_secs(1));
         assert!(summary.stopped);
@@ -313,7 +457,7 @@ mod tests {
     #[tokio::test]
     async fn check_on_an_empty_inventory_returns_no_rows() {
         let (dir, state) = temp_state();
-        let summary = check(&state, None, |_| {}).await.unwrap();
+        let summary = check(&state, None, &|_| {}).await.unwrap();
         assert!(summary.rows.is_empty());
         assert!(!summary.stopped);
         let _ = std::fs::remove_dir_all(&dir);
@@ -322,7 +466,7 @@ mod tests {
     #[tokio::test]
     async fn probe_without_proxies_asks_for_an_import() {
         let (dir, state) = temp_state();
-        let err = probe(&state, None, |_| {}).await.err().unwrap();
+        let err = probe(&state, None, &|_| {}).await.err().unwrap();
         assert_eq!(err, "Import proxies before probing.");
         let _ = std::fs::remove_dir_all(&dir);
     }

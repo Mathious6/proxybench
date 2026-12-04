@@ -119,13 +119,15 @@
   }
 
   function progress(update: RunProgress) {
-    merge([update.row]);
+    merge(update.rows);
     if (activity?.kind !== update.kind) {
       return;
     }
     activity = { kind: update.kind, done: update.done, total: update.total, etaSeconds: update.etaSeconds };
-    if (update.kind === "check" || (update.row.probe?.at ?? null) !== pending.get(update.row.cidr)) {
-      pending.delete(update.row.cidr);
+    for (const row of update.rows) {
+      if (update.kind === "check" || (row.probe?.at ?? null) !== pending.get(row.cidr)) {
+        pending.delete(row.cidr);
+      }
     }
   }
 
