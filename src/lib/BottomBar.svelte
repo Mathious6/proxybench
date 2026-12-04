@@ -14,6 +14,7 @@
 
   let {
     activity,
+    task,
     notice,
     tally,
     status,
@@ -31,6 +32,7 @@
     onRepository,
   }: {
     activity: Activity | null;
+    task: string | null;
     notice: Notice | null;
     tally: Record<HealthKey, number> | null;
     status: HealthKey | null;
@@ -56,6 +58,8 @@
 <footer class="bar">
   {#if activity}
     <span class="progress" style:width="{progress * 100}%" aria-hidden="true"></span>
+  {:else if task}
+    <span class="progress pending" aria-hidden="true"></span>
   {/if}
   <div class="activity">
     {#if activity}
@@ -86,6 +90,9 @@
           {/if}
         {/each}
       </div>
+    {/if}
+    {#if task}
+      <span class="task" role="status">{task}<span class="ellipsis" aria-hidden="true"></span></span>
     {/if}
     {#if notice}
       <p class="notice {notice.tone}" title={notice.text} role={notice.tone === "error" ? "alert" : "status"}>
@@ -131,9 +138,40 @@
     background: var(--color-accent);
   }
 
+  .progress.pending {
+    width: 24%;
+    animation: sweep 1.2s var(--ease-ui) infinite alternate;
+  }
+
+  .task {
+    color: var(--color-muted);
+    white-space: nowrap;
+  }
+
+  .ellipsis::after {
+    content: "…";
+  }
+
+  @keyframes sweep {
+    from {
+      left: 0;
+    }
+    to {
+      left: 76%;
+    }
+  }
+
   @media (prefers-reduced-motion: no-preference) {
     .progress {
       transition: width var(--duration-base) var(--ease-ui);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .progress.pending {
+      width: 100%;
+      animation: none;
+      opacity: 0.5;
     }
   }
 

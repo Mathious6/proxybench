@@ -1,14 +1,14 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
 use crate::clock;
 use crate::country;
 use crate::health::Status;
-use crate::inventory::Bucket;
+use crate::inventory::{Bucket, Stamp};
 use crate::probe;
 use crate::run::{self, Ending, Limits, Progress, Workload};
 use crate::sample;
-use crate::slot::RunGuard;
 use crate::state::AppState;
 use crate::subnet::Subnet;
 use crate::wire::{RunKind, RunProgress, RunSummary, SubnetRow};
@@ -58,7 +58,7 @@ pub async fn check(
         .collect();
     let target = settings.target.clone();
     let timeout = settings.timeout();
-    let mut pace = Pace::new(state, RunKind::Check, observer);
+    let mut pace = Pace::new(state, RunKind::Check, &buckets, observer);
     let ending = run::schedule(
         workloads,
         Limits::from(&settings),
@@ -84,9 +84,6 @@ pub async fn probe(
     if buckets.is_empty() {
         return Err("Import proxies before probing.".into());
     }
-    if !refresh_countries(state, &buckets, &guard).await? {
-        return summarize(state, RunKind::Probe, &buckets, Ending::Stopped, observer);
-    }
     let workloads = buckets
         .iter()
         .map(|bucket| Workload {
@@ -97,7 +94,7 @@ pub async fn probe(
     let target = settings.target.clone();
     let timeout = settings.timeout();
     let tls = probe::connector();
-    let mut pace = Pace::new(state, RunKind::Probe, observer);
+    let mut pace = Pace::new(state, RunKind::Probe, &buckets, observer);
     let ending = run::schedule(
         workloads,
         Limits::from(&settings),
@@ -113,37 +110,32 @@ pub async fn probe(
     summarize(state, RunKind::Probe, &buckets, ending, observer)
 }
 
-async fn refresh_countries(
-    state: &AppState,
-    buckets: &[Bucket],
-    guard: &RunGuard<'_>,
-) -> Result<bool, String> {
-    let hosts: Vec<_> = buckets
-        .iter()
-        .filter_map(|bucket| bucket.proxies.first().map(|proxy| proxy.host))
-        .collect();
-    let lookup = tauri::async_runtime::spawn_blocking(move || country::lookup(&hosts));
-    let countries = tokio::select! {
-        _ = guard.cancel.cancelled() => return Ok(false),
-        found = lookup => found.map_err(|err| err.to_string())?,
-    };
+pub async fn locate(state: &AppState, hosts: Vec<Ipv4Addr>) -> Result<Vec<SubnetRow>, String> {
+    let countries = tauri::async_runtime::spawn_blocking(move || country::lookup(&hosts))
+        .await
+        .map_err(|err| err.to_string())?;
     state.update_inventory(|inventory| inventory.record_countries(&countries))?;
-    Ok(true)
+    state.rows()
 }
 
 struct Pace<'a, O: RunObserver> {
     state: &'a AppState,
     kind: RunKind,
+    stamps: HashMap<Subnet, Stamp>,
     observer: &'a O,
     dirty: BTreeSet<Subnet>,
     last: Option<Instant>,
 }
 
 impl<'a, O: RunObserver> Pace<'a, O> {
-    fn new(state: &'a AppState, kind: RunKind, observer: &'a O) -> Self {
+    fn new(state: &'a AppState, kind: RunKind, scope: &[Bucket], observer: &'a O) -> Self {
         Self {
             state,
             kind,
+            stamps: scope
+                .iter()
+                .map(|bucket| (bucket.subnet, bucket.stamp()))
+                .collect(),
             observer,
             dirty: BTreeSet::new(),
             last: None,
@@ -152,16 +144,17 @@ impl<'a, O: RunObserver> Pace<'a, O> {
 
     fn record(&mut self, progress: Progress) {
         let at = clock::now_ms();
+        let Some(stamp) = self.stamps.get(&progress.subnet).copied() else {
+            return;
+        };
         let Ok(mut inventory) = self.state.inventory() else {
             return;
         };
         match self.kind {
-            RunKind::Check => inventory.record_check(progress.subnet, progress.tally.health(at)),
-            RunKind::Probe => inventory.record_probe(
-                progress.subnet,
-                progress.tally.probe(at),
-                progress.tally.health(at),
-            ),
+            RunKind::Check => inventory.record_check(stamp, progress.tally.health(at)),
+            RunKind::Probe => {
+                inventory.record_probe(stamp, progress.tally.probe(at), progress.tally.health(at))
+            }
         }
         drop(inventory);
         self.dirty.insert(progress.subnet);
@@ -213,6 +206,9 @@ fn summarize(
             continue;
         };
         rows.push(SubnetRow::new(after, &tags));
+        if after.revision != before.revision {
+            continue;
+        }
         let from = before.health.map(|health| health.status);
         if let Some(to) = after.health.map(|health| health.status) {
             if from != Some(to) {
@@ -287,9 +283,7 @@ mod tests {
             proxies: ports.iter().map(|port| local_proxy(*port)).collect(),
         };
         state
-            .update_inventory(|inventory| {
-                inventory.merge(vec![group], &std::collections::HashMap::new())
-            })
+            .update_inventory(|inventory| inventory.merge(vec![group]))
             .unwrap();
     }
 
@@ -414,6 +408,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn results_for_a_subnet_that_grows_during_a_run_are_dropped() {
+        let (dir, state) = temp_state();
+        let slow = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = slow.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = slow.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await;
+            let mut rest = Vec::new();
+            let _ = stream.read_to_end(&mut rest).await;
+        });
+        stock(&state, &[port]);
+        let grow = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            stock(&state, &[port + 1]);
+        };
+        let reports = Reports(Mutex::new(Vec::new()));
+        let (summary, _) = tokio::join!(check(&state, None, &reports), grow);
+        let summary = summary.unwrap();
+        assert_eq!(summary.rows[0].quantity, 2);
+        assert_eq!(summary.rows[0].health, None);
+        assert!(reports.0.into_inner().unwrap()[0].changes.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn check_marks_a_subnet_dead_when_connect_is_refused() {
         let (dir, state) = temp_state();
         let port = proxy_port(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n").await;
@@ -438,7 +460,15 @@ mod tests {
         let subnet = Subnet::from_host(Ipv4Addr::LOCALHOST);
         let earlier = crate::health::Health::new(1, 1, crate::failure::Failures::default(), 5);
         state
-            .update_inventory(|inventory| inventory.record_check(subnet, earlier))
+            .update_inventory(|inventory| {
+                inventory.record_check(
+                    Stamp {
+                        subnet,
+                        revision: 0,
+                    },
+                    earlier,
+                )
+            })
             .unwrap();
         let stopper = async {
             tokio::time::sleep(Duration::from_millis(100)).await;

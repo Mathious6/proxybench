@@ -49,6 +49,7 @@ pub struct ImportReport {
     pub added: Vec<String>,
     pub grown: Vec<String>,
     pub skipped: usize,
+    pub locating: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

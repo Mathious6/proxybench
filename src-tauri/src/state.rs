@@ -6,6 +6,7 @@ use crate::inventory_file::InventoryFile;
 use crate::settings::{Settings, SettingsFile};
 use crate::slot::RunSlot;
 use crate::tag::TagBook;
+use crate::wire::SubnetRow;
 
 const INVENTORY_FILE: &str = "proxies.json";
 const TAGS_FILE: &str = "tags.json";
@@ -37,6 +38,12 @@ impl AppState {
 
     pub fn inventory(&self) -> Result<MutexGuard<'_, Inventory>, String> {
         self.inventory.lock().map_err(|_| UNAVAILABLE.to_string())
+    }
+
+    pub fn rows(&self) -> Result<Vec<SubnetRow>, String> {
+        let inventory = self.inventory()?;
+        let tags = self.tags()?;
+        Ok(SubnetRow::list(&inventory.buckets(), &tags))
     }
 
     pub fn tags(&self) -> Result<MutexGuard<'_, TagBook>, String> {

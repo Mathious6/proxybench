@@ -64,14 +64,17 @@ usually already have it. Windows installers are unsigned.
    One HTTP proxy per line, `host:port:username:password`, for example
    `192.0.2.10:8080:user:pass`. Blank lines and `#` comments are ignored;
    anything else is skipped and counted. New `/24`s are added and existing
-   ones gain any new lines. Imported lines, including credentials, are stored
-   unencrypted in the app's local data directory.
+   ones gain any new lines. Imports also work while a Probe runs; a subnet
+   that gains lines mid-run keeps its cleared results. Imported lines,
+   including credentials, are stored unencrypted in the app's local data
+   directory.
 2. Each `/24` gets a status dot. On launch and after every import, proxybench
    checks a few proxies per subnet: a solid green dot means alive, a half
    ring means some failed, red means none answered, an empty ring means not
    checked yet. Click the counts in the bottom bar to show only those rows.
 3. Country is looked up in batches through [country.is](https://country.is),
-   from one listed IP per subnet, and refreshed before every Probe.
+   from one listed IP per subnet, in the background after an import and
+   when a Probe starts.
 4. Tag subnets if you want. Tags are stored on this computer by subnet and
    survive the next import. Click a column header to sort, type in
    **Filter** to match subnet, country, or tag.

@@ -65,6 +65,7 @@ export type ImportReport = {
   added: string[];
   grown: string[];
   skipped: number;
+  locating: boolean;
 };
 
 export type RunKind = "check" | "probe";
@@ -111,6 +112,7 @@ export type Backend = {
   exportFormats: () => Promise<FormatSheet[]>;
   export: (format: ExportFormat, path: string, cidrs: string[] | null) => Promise<Exported>;
   onProgress: (handler: (progress: RunProgress) => void) => Promise<() => void>;
+  onLocated: (handler: (rows: SubnetRow[]) => void) => Promise<() => void>;
   onDragDrop: (handler: (event: DragDrop) => void) => Promise<() => void>;
   pickFiles: () => Promise<string[] | null>;
   pickDestination: (sheet: FormatSheet) => Promise<string | null>;
@@ -134,6 +136,7 @@ const tauriBackend: Backend = {
   exportFormats: () => invoke("export_formats"),
   export: (format, path, cidrs) => invoke("export", { format, path, cidrs }),
   onProgress: (handler) => listen<RunProgress>("run-progress", (event) => handler(event.payload)),
+  onLocated: (handler) => listen<SubnetRow[]>("countries-located", (event) => handler(event.payload)),
   onDragDrop: (handler) =>
     getCurrentWebview().onDragDropEvent((event) => {
       const payload = event.payload;

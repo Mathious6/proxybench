@@ -21,6 +21,7 @@
   let activity = $state<Activity | null>(null);
   let notice = $state<Notice | null>(null);
   let busy = $state(false);
+  let task = $state<string | null>(null);
   let updating = $state(false);
   let hovering = $state(false);
   let settingsOpen = $state(false);
@@ -31,12 +32,14 @@
   const pending = new SvelteMap<string, number | null>();
   const view = new View(() => rows);
   let runToken = 0;
+  let queuedChecks: string[] = [];
+  let locating = $state(false);
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   const probing = $derived(activity?.kind === "probe");
   const idle = $derived(!busy && !updating);
-  const canImport = $derived(idle && !probing);
-  const canExport = $derived(idle && !probing && rows.length > 0);
+  const canImport = $derived(idle);
+  const canExport = $derived(idle && rows.length > 0);
   const canEdit = $derived(idle && activity === null);
   const probeLabel = $derived(probing ? "Stop" : view.selected.size > 0 ? `Probe ${view.selected.size}` : "Probe all");
 
@@ -61,8 +64,9 @@
     rows = rows.map((row) => byCidr.get(row.cidr) ?? row);
   }
 
-  async function act(work: () => Promise<void>) {
+  async function act(label: string, work: () => Promise<void>) {
     busy = true;
+    task = label;
     clearNotice();
     try {
       await work();
@@ -70,6 +74,7 @@
       fail(error);
     } finally {
       busy = false;
+      task = null;
     }
   }
 
@@ -114,8 +119,23 @@
       if (token === runToken) {
         activity = null;
         pending.clear();
+        runQueuedChecks();
       }
     }
+  }
+
+  function runQueuedChecks() {
+    const known = new Set(rows.map((row) => row.cidr));
+    const next = queuedChecks.filter((cidr) => known.has(cidr));
+    queuedChecks = [];
+    if (next.length > 0 && sheet?.current.autoCheck) {
+      void start("check", next);
+    }
+  }
+
+  function located(next: SubnetRow[]) {
+    merge(next);
+    locating = false;
   }
 
   function progress(update: RunProgress) {
@@ -152,9 +172,10 @@
       return;
     }
     let fresh: string[] = [];
-    await act(async () => {
+    await act(`Importing ${plural(paths.length, "file", "files")}`, async () => {
       const report = await ipc.importPaths(paths);
       rows = report.rows;
+      locating = report.locating;
       fresh = [...report.added, ...report.grown];
       const parts = [plural(report.added.length, "subnet added", "subnets added")];
       if (report.grown.length > 0) {
@@ -165,16 +186,18 @@
       }
       info(parts.join(" · "));
     });
-    if (sheet?.current.autoCheck && activity === null && fresh.length > 0) {
+    if (fresh.length === 0 || !sheet?.current.autoCheck) {
+      return;
+    }
+    if (activity === null) {
       void start("check", fresh);
+    } else {
+      queuedChecks = [...new Set([...queuedChecks, ...fresh])];
     }
   }
 
   async function openFiles() {
     if (!canImport) {
-      if (probing) {
-        info("Stop the probe to import");
-      }
       return;
     }
     try {
@@ -190,7 +213,7 @@
   async function exportAs(format: FormatSheet, cidrs: string[] | null) {
     const path = await ipc.pickDestination(format).catch(fail);
     if (path) {
-      await act(async () => {
+      await act(`Exporting ${format.label}`, async () => {
         const exported = await ipc.export(format.format, path, cidrs);
         info(`Exported ${plural(exported.proxies, "proxy", "proxies")} to ${exported.file}`);
       });
@@ -198,7 +221,7 @@
   }
 
   async function remove(cidrs: string[]) {
-    await act(async () => {
+    await act(`Removing ${plural(cidrs.length, "subnet", "subnets")}`, async () => {
       rows = await ipc.remove(cidrs);
       view.retain(rows);
       info(`Removed ${plural(cidrs.length, "subnet", "subnets")}`);
@@ -336,7 +359,7 @@
         stops.push(stop);
       }
     }
-    void Promise.all([ipc.onProgress(progress).then(keep), ipc.onDragDrop(drag).then(keep)])
+    void Promise.all([ipc.onProgress(progress).then(keep), ipc.onLocated(located).then(keep), ipc.onDragDrop(drag).then(keep)])
       .catch(fail)
       .then(load);
     ipc.version().then((value) => (version = value), () => {});
@@ -380,12 +403,13 @@
         </div>
       {/if}
       {#if hovering}
-        <div class="overlay">{probing ? "Stop the probe to import" : "Drop to import"}</div>
+        <div class="overlay">Drop to import</div>
       {/if}
     {/if}
   </div>
   <BottomBar
     {activity}
+    task={task ?? (locating ? "Locating countries" : null)}
     {notice}
     tally={rows.length > 0 ? view.tally : null}
     status={view.status}

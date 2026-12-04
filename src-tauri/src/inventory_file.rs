@@ -120,16 +120,8 @@ fn decode(bytes: &[u8]) -> Result<Vec<Bucket>, String> {
         if incoming.country.is_some() {
             existing.country = incoming.country.clone();
         }
-        let grew = incoming.proxies.iter().any(|proxy| {
-            !existing
-                .proxies
-                .iter()
-                .any(|known| known.source == proxy.source)
-        });
-        existing.absorb(incoming.proxies.clone());
-        if grew {
+        if existing.grow(incoming.proxies.clone()) {
             stale.insert(existing.subnet);
-            existing.clear_results();
         } else if !stale.contains(&existing.subnet) {
             keep_latest(existing, incoming);
         }

@@ -1,55 +1,75 @@
-use std::path::Path;
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
 
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::export::{ExportFormat, Exported, FormatSheet};
-use crate::library;
+use crate::export::{self, ExportFormat, Exported, FormatSheet};
+use crate::import;
+use crate::inventory;
 use crate::settings::{Settings, SettingsSheet};
 use crate::state::AppState;
+use crate::subnet::Subnet;
+use crate::tag::Tag;
 use crate::wire::{ImportReport, RunProgress, RunSummary, SubnetRow};
 use crate::workflow;
 
 const PROGRESS_EVENT: &str = "run-progress";
+const LOCATED_EVENT: &str = "countries-located";
 
 #[tauri::command]
-pub fn rows(state: State<'_, AppState>) -> Result<Vec<SubnetRow>, String> {
-    library::rows(&state)
+pub async fn rows(app: AppHandle) -> Result<Vec<SubnetRow>, String> {
+    off_main(&app, |state| state.rows()).await
 }
 
 #[tauri::command]
-pub async fn import_paths(
-    paths: Vec<String>,
-    state: State<'_, AppState>,
-) -> Result<ImportReport, String> {
-    library::import_paths(&state, paths).await
+pub async fn import_paths(paths: Vec<String>, app: AppHandle) -> Result<ImportReport, String> {
+    let imported = off_main(&app, move |state| import::import(state, &paths)).await?;
+    locate_in_background(&app, imported.unlocated);
+    Ok(imported.report)
 }
 
 #[tauri::command]
-pub fn set_tags(
+pub async fn set_tags(
     cidr: String,
     tags: Vec<String>,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<Vec<String>, String> {
-    library::set_tags(&state, cidr, tags)
+    let subnet = Subnet::parse_cidr(&cidr).ok_or("Unknown subnet.")?;
+    let tags: Vec<Tag> = tags.iter().filter_map(|raw| Tag::parse(raw)).collect();
+    off_main(&app, move |state| {
+        let mut book = state.tags()?;
+        book.set(subnet, tags)?;
+        Ok(book
+            .get(subnet)
+            .iter()
+            .map(|tag| tag.as_str().to_string())
+            .collect())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn remove(cidrs: Vec<String>, state: State<'_, AppState>) -> Result<Vec<SubnetRow>, String> {
-    library::remove(&state, cidrs)
+pub async fn remove(cidrs: Vec<String>, app: AppHandle) -> Result<Vec<SubnetRow>, String> {
+    let subnets: Vec<Subnet> = inventory::parse_subnets(&cidrs)?.into_iter().collect();
+    off_main(&app, move |state| {
+        state.update_inventory(|inventory| inventory.remove(&subnets))?;
+        state.rows()
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn settings(state: State<'_, AppState>) -> Result<SettingsSheet, String> {
+pub async fn settings(state: State<'_, AppState>) -> Result<SettingsSheet, String> {
     state.settings().map(SettingsSheet::new)
 }
 
 #[tauri::command]
-pub fn save_settings(
+pub async fn save_settings(
     settings: serde_json::Value,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<Settings, String> {
-    let settings = serde_json::from_value(settings).map_err(|err| err.to_string())?;
-    state.replace_settings(settings)
+    let settings: Settings = serde_json::from_value(settings).map_err(|err| err.to_string())?;
+    off_main(&app, move |state| state.replace_settings(settings)).await
 }
 
 #[tauri::command]
@@ -67,27 +87,67 @@ pub async fn probe(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<RunSummary, String> {
+    let hosts = state
+        .inventory()?
+        .scope(cidrs.clone())?
+        .iter()
+        .filter_map(|bucket| bucket.proxies.first().map(|proxy| proxy.host))
+        .collect();
+    locate_in_background(&app, hosts);
     workflow::probe(&state, cidrs, &|progress| emit_progress(&app, progress)).await
 }
 
 #[tauri::command]
-pub fn stop(state: State<'_, AppState>) {
+pub async fn stop(state: State<'_, AppState>) -> Result<(), String> {
     state.slot.stop();
+    Ok(())
 }
 
 #[tauri::command]
-pub fn export_formats() -> Vec<FormatSheet> {
+pub async fn export_formats() -> Vec<FormatSheet> {
     ExportFormat::sheets()
 }
 
 #[tauri::command]
-pub fn export(
+pub async fn export(
     format: ExportFormat,
-    path: String,
+    path: PathBuf,
     cidrs: Option<Vec<String>>,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<Exported, String> {
-    library::export(&state, format, Path::new(&path), cidrs)
+    off_main(&app, move |state| {
+        let buckets = state.inventory()?.scope(cidrs)?;
+        export::export(format, &path, &buckets, &*state.tags()?)
+    })
+    .await
+}
+
+async fn off_main<T, Work>(app: &AppHandle, work: Work) -> Result<T, String>
+where
+    T: Send + 'static,
+    Work: FnOnce(&AppState) -> Result<T, String> + Send + 'static,
+{
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || work(&app.state::<AppState>()))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+fn locate_in_background(app: &AppHandle, hosts: Vec<Ipv4Addr>) {
+    if hosts.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let rows = match workflow::locate(&state, hosts).await {
+            Ok(rows) => Ok(rows),
+            Err(_) => state.rows(),
+        };
+        if let Ok(rows) = rows {
+            let _ = app.emit(LOCATED_EVENT, rows);
+        }
+    });
 }
 
 fn emit_progress(app: &AppHandle, progress: RunProgress) {

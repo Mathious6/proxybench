@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::Ipv4Addr;
 
 use crate::country::Country;
 use crate::health::Health;
@@ -13,6 +14,7 @@ pub struct Bucket {
     pub country: Option<Country>,
     pub health: Option<Health>,
     pub probe: Option<Probe>,
+    pub revision: u64,
 }
 
 impl Bucket {
@@ -23,12 +25,13 @@ impl Bucket {
             country,
             health: None,
             probe: None,
+            revision: 0,
         };
         bucket.absorb(proxies);
         bucket
     }
 
-    pub fn absorb(&mut self, incoming: Vec<ProxyLine>) -> usize {
+    fn absorb(&mut self, incoming: Vec<ProxyLine>) -> bool {
         let before = self.proxies.len();
         for proxy in incoming {
             if !self
@@ -39,12 +42,32 @@ impl Bucket {
                 self.proxies.push(proxy);
             }
         }
-        self.proxies.len() - before
+        self.proxies.len() > before
     }
 
-    pub fn clear_results(&mut self) {
+    pub fn grow(&mut self, incoming: Vec<ProxyLine>) -> bool {
+        if !self.absorb(incoming) {
+            return false;
+        }
         self.health = None;
         self.probe = None;
+        self.revision += 1;
+        true
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub subnet: Subnet,
+    pub revision: u64,
+}
+
+impl Bucket {
+    pub fn stamp(&self) -> Stamp {
+        Stamp {
+            subnet: self.subnet,
+            revision: self.revision,
+        }
     }
 }
 
@@ -68,7 +91,7 @@ impl Inventory {
         }
     }
 
-    pub fn merge(&mut self, groups: Vec<Group>, countries: &HashMap<Subnet, Country>) -> Merge {
+    pub fn merge(&mut self, groups: Vec<Group>) -> Merge {
         let mut merge = Merge {
             added: Vec::new(),
             grown: Vec::new(),
@@ -77,20 +100,13 @@ impl Inventory {
             let cidr = group.subnet.cidr();
             match self.buckets.get_mut(&group.subnet) {
                 Some(bucket) => {
-                    if bucket.country.is_none() {
-                        bucket.country = countries.get(&group.subnet).cloned();
-                    }
-                    if bucket.absorb(group.proxies) > 0 {
-                        bucket.clear_results();
+                    if bucket.grow(group.proxies) {
                         merge.grown.push(cidr);
                     }
                 }
                 None => {
-                    let country = countries.get(&group.subnet).cloned();
-                    self.buckets.insert(
-                        group.subnet,
-                        Bucket::new(group.subnet, group.proxies, country),
-                    );
+                    self.buckets
+                        .insert(group.subnet, Bucket::new(group.subnet, group.proxies, None));
                     merge.added.push(cidr);
                 }
             }
@@ -104,17 +120,31 @@ impl Inventory {
         }
     }
 
-    pub fn record_check(&mut self, subnet: Subnet, health: Health) {
-        if let Some(bucket) = self.buckets.get_mut(&subnet) {
+    pub fn record_check(&mut self, stamp: Stamp, health: Health) {
+        if let Some(bucket) = self.current(stamp) {
             bucket.health = Some(health);
         }
     }
 
-    pub fn record_probe(&mut self, subnet: Subnet, probe: Probe, health: Health) {
-        if let Some(bucket) = self.buckets.get_mut(&subnet) {
+    pub fn record_probe(&mut self, stamp: Stamp, probe: Probe, health: Health) {
+        if let Some(bucket) = self.current(stamp) {
             bucket.health = Some(health);
             bucket.probe = Some(probe);
         }
+    }
+
+    fn current(&mut self, stamp: Stamp) -> Option<&mut Bucket> {
+        self.buckets
+            .get_mut(&stamp.subnet)
+            .filter(|bucket| bucket.revision == stamp.revision)
+    }
+
+    pub fn unlocated_hosts(&self) -> Vec<Ipv4Addr> {
+        self.buckets
+            .values()
+            .filter(|bucket| bucket.country.is_none())
+            .filter_map(|bucket| bucket.proxies.first().map(|proxy| proxy.host))
+            .collect()
     }
 
     pub fn record_countries(&mut self, countries: &HashMap<Subnet, Country>) {
@@ -198,6 +228,13 @@ mod tests {
         Health::new(ok, tested, Failures::default(), at)
     }
 
+    fn fresh(host: &str) -> Stamp {
+        Stamp {
+            subnet: subnet(host),
+            revision: 0,
+        }
+    }
+
     fn subnet(host: &str) -> Subnet {
         Subnet::from_host(host.parse().unwrap())
     }
@@ -209,21 +246,15 @@ mod tests {
     #[test]
     fn merge_reports_added_and_grown_subnets() {
         let mut inventory = Inventory::default();
-        let first = inventory.merge(
-            by_slash24(vec![proxy("192.0.2.10"), proxy("198.51.100.2")]),
-            &HashMap::new(),
-        );
+        let first = inventory.merge(by_slash24(vec![proxy("192.0.2.10"), proxy("198.51.100.2")]));
         assert_eq!(first.added, vec!["192.0.2.0/24", "198.51.100.0/24"]);
         assert!(first.grown.is_empty());
-        let second = inventory.merge(
-            by_slash24(vec![
-                proxy("192.0.2.10"),
-                proxy("192.0.2.11"),
-                spaced("192.0.2.10"),
-                proxy("203.0.113.5"),
-            ]),
-            &HashMap::new(),
-        );
+        let second = inventory.merge(by_slash24(vec![
+            proxy("192.0.2.10"),
+            proxy("192.0.2.11"),
+            spaced("192.0.2.10"),
+            proxy("203.0.113.5"),
+        ]));
         assert_eq!(second.added, vec!["203.0.113.0/24"]);
         assert_eq!(second.grown, vec!["192.0.2.0/24"]);
         let grown = inventory.get(subnet("192.0.2.10")).unwrap();
@@ -231,41 +262,46 @@ mod tests {
     }
 
     #[test]
-    fn merge_keeps_known_country_and_fills_missing_one() {
+    fn unlocated_hosts_list_one_host_per_subnet_without_country() {
         let mut inventory = Inventory::default();
-        let mut countries = HashMap::new();
-        countries.insert(
-            Subnet::parse_cidr("192.0.2.0/24").unwrap(),
-            Country::parse("FR").unwrap(),
+        inventory.merge(by_slash24(vec![
+            proxy("192.0.2.10"),
+            proxy("192.0.2.11"),
+            proxy("198.51.100.2"),
+        ]));
+        let mut located = HashMap::new();
+        located.insert(subnet("198.51.100.2"), Country::parse("DE").unwrap());
+        inventory.record_countries(&located);
+        assert_eq!(
+            inventory.unlocated_hosts(),
+            vec!["192.0.2.10".parse::<Ipv4Addr>().unwrap()]
         );
-        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &countries);
-        inventory.merge(by_slash24(vec![proxy("198.51.100.2")]), &HashMap::new());
-        let mut later = HashMap::new();
-        later.insert(
-            Subnet::parse_cidr("192.0.2.0/24").unwrap(),
-            Country::parse("US").unwrap(),
-        );
-        later.insert(
-            Subnet::parse_cidr("198.51.100.0/24").unwrap(),
-            Country::parse("DE").unwrap(),
-        );
-        inventory.merge(
-            by_slash24(vec![proxy("192.0.2.10"), proxy("198.51.100.2")]),
-            &later,
-        );
-        let buckets = inventory.buckets();
-        assert_eq!(buckets[0].country.as_deref(), Some("FR"));
-        assert_eq!(buckets[1].country.as_deref(), Some("DE"));
+    }
+
+    #[test]
+    fn results_for_a_subnet_that_grew_since_the_run_started_are_ignored() {
+        let mut inventory = Inventory::default();
+        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
+        let started = inventory.get(subnet("192.0.2.10")).unwrap().stamp();
+        inventory.merge(by_slash24(vec![proxy("192.0.2.11")]));
+        inventory.record_probe(started, probe(1, 1, 1), health(1, 1, 1));
+        inventory.record_check(started, health(1, 1, 1));
+        let bucket = only_bucket(&inventory);
+        assert_eq!(bucket.health, None);
+        assert_eq!(bucket.probe, None);
+        assert_eq!(bucket.revision, started.revision + 1);
+        inventory.record_check(bucket.stamp(), health(2, 1, 1));
+        assert_eq!(only_bucket(&inventory).health, Some(health(2, 1, 1)));
     }
 
     #[test]
     fn merge_clears_health_and_probe_when_a_subnet_grows() {
         let mut inventory = Inventory::default();
-        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &HashMap::new());
-        inventory.record_probe(subnet("192.0.2.10"), probe(42, 1, 1), health(42, 1, 1));
+        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
+        inventory.record_probe(fresh("192.0.2.10"), probe(42, 1, 1), health(42, 1, 1));
         assert!(only_bucket(&inventory).health.is_some());
         assert!(only_bucket(&inventory).probe.is_some());
-        inventory.merge(by_slash24(vec![proxy("192.0.2.11")]), &HashMap::new());
+        inventory.merge(by_slash24(vec![proxy("192.0.2.11")]));
         let bucket = only_bucket(&inventory);
         assert_eq!(bucket.health, None);
         assert_eq!(bucket.probe, None);
@@ -274,9 +310,9 @@ mod tests {
     #[test]
     fn merge_keeps_results_when_nothing_new_arrives() {
         let mut inventory = Inventory::default();
-        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &HashMap::new());
-        inventory.record_probe(subnet("192.0.2.10"), probe(42, 1, 1), health(42, 1, 1));
-        let merge = inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &HashMap::new());
+        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
+        inventory.record_probe(fresh("192.0.2.10"), probe(42, 1, 1), health(42, 1, 1));
+        let merge = inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
         assert!(merge.grown.is_empty());
         assert_eq!(only_bucket(&inventory).probe, Some(probe(42, 1, 1)));
     }
@@ -284,10 +320,10 @@ mod tests {
     #[test]
     fn record_check_sets_health_and_leaves_probe() {
         let mut inventory = Inventory::default();
-        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &HashMap::new());
-        inventory.record_probe(subnet("192.0.2.10"), probe(1, 1, 1), health(1, 1, 1));
+        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
+        inventory.record_probe(fresh("192.0.2.10"), probe(1, 1, 1), health(1, 1, 1));
         inventory.record_check(
-            subnet("192.0.2.10"),
+            fresh("192.0.2.10"),
             Health::new(0, 2, Failures::default(), 99),
         );
         let bucket = only_bucket(&inventory);
@@ -301,8 +337,8 @@ mod tests {
     #[test]
     fn record_probe_also_updates_health() {
         let mut inventory = Inventory::default();
-        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &HashMap::new());
-        inventory.record_probe(subnet("192.0.2.10"), probe(7, 3, 4), health(7, 3, 4));
+        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
+        inventory.record_probe(fresh("192.0.2.10"), probe(7, 3, 4), health(7, 3, 4));
         assert_eq!(
             only_bucket(&inventory).health,
             Some(Health::new(3, 4, Failures::default(), 7))
@@ -312,10 +348,10 @@ mod tests {
     #[test]
     fn records_ignore_unknown_subnets() {
         let mut inventory = Inventory::default();
-        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &HashMap::new());
-        inventory.record_probe(subnet("198.51.100.2"), probe(1, 1, 1), health(1, 1, 1));
+        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
+        inventory.record_probe(fresh("198.51.100.2"), probe(1, 1, 1), health(1, 1, 1));
         inventory.record_check(
-            subnet("198.51.100.2"),
+            fresh("198.51.100.2"),
             Health::new(1, 1, Failures::default(), 1),
         );
         assert_eq!(only_bucket(&inventory).probe, None);
@@ -324,14 +360,11 @@ mod tests {
     #[test]
     fn remove_drops_the_given_subnets_only() {
         let mut inventory = Inventory::default();
-        inventory.merge(
-            by_slash24(vec![
-                proxy("192.0.2.10"),
-                proxy("198.51.100.2"),
-                proxy("203.0.113.9"),
-            ]),
-            &HashMap::new(),
-        );
+        inventory.merge(by_slash24(vec![
+            proxy("192.0.2.10"),
+            proxy("198.51.100.2"),
+            proxy("203.0.113.9"),
+        ]));
         inventory.remove(&[subnet("192.0.2.10"), subnet("198.51.100.2")]);
         assert_eq!(inventory.buckets().len(), 1);
         assert_eq!(inventory.buckets()[0].subnet.cidr(), "203.0.113.0/24");
@@ -349,10 +382,8 @@ mod tests {
             Subnet::parse_cidr("198.51.100.0/24").unwrap(),
             Country::parse("DE").unwrap(),
         );
-        inventory.merge(
-            by_slash24(vec![proxy("192.0.2.10"), proxy("198.51.100.2")]),
-            &initial,
-        );
+        inventory.merge(by_slash24(vec![proxy("192.0.2.10"), proxy("198.51.100.2")]));
+        inventory.record_countries(&initial);
         let mut refreshed = HashMap::new();
         refreshed.insert(
             Subnet::parse_cidr("192.0.2.0/24").unwrap(),
@@ -372,10 +403,7 @@ mod tests {
     #[test]
     fn scope_none_returns_all_sorted() {
         let mut inventory = Inventory::default();
-        inventory.merge(
-            by_slash24(vec![proxy("198.51.100.2"), proxy("192.0.2.10")]),
-            &HashMap::new(),
-        );
+        inventory.merge(by_slash24(vec![proxy("198.51.100.2"), proxy("192.0.2.10")]));
         let cidrs: Vec<_> = inventory
             .scope(None)
             .unwrap()
@@ -388,10 +416,7 @@ mod tests {
     #[test]
     fn scope_deduplicates_and_sorts_requested_subnets() {
         let mut inventory = Inventory::default();
-        inventory.merge(
-            by_slash24(vec![proxy("198.51.100.2"), proxy("192.0.2.10")]),
-            &HashMap::new(),
-        );
+        inventory.merge(by_slash24(vec![proxy("198.51.100.2"), proxy("192.0.2.10")]));
         let cidrs: Vec<_> = inventory
             .scope(Some(vec![
                 "198.51.100.0/24".into(),
@@ -408,7 +433,7 @@ mod tests {
     #[test]
     fn scope_rejects_empty_malformed_and_missing_subnets() {
         let mut inventory = Inventory::default();
-        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &HashMap::new());
+        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
         assert_eq!(
             inventory.scope(Some(Vec::new())).err().as_deref(),
             Some("Select at least one subnet.")
