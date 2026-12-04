@@ -73,6 +73,7 @@ function matches(row: SubnetRow, query: string): boolean {
   return (
     row.cidr.includes(query) ||
     (row.country ?? "").toLowerCase().includes(query) ||
+    (row.owner ?? "").toLowerCase().includes(query) ||
     row.tags.some((tag) => tag.toLowerCase().includes(query))
   );
 }

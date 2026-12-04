@@ -11,11 +11,13 @@
     view,
     checking,
     onMenu,
+    onOwner,
     onTags,
   }: {
     view: View;
     checking: (cidr: string) => boolean;
     onMenu: (cidr: string, x: number, y: number, trigger: HTMLElement) => void;
+    onOwner: (cidr: string, x: number, y: number, trigger: HTMLElement) => void;
     onTags: (cidr: string, tags: string[]) => void;
   } = $props();
 
@@ -153,6 +155,7 @@
     <col style:width="72px" />
     <col style:width="64px" />
     <col style:width="112px" />
+    <col style:width="104px" />
     <col />
   </colgroup>
   <thead>
@@ -174,6 +177,7 @@
           </button>
         </th>
       {/each}
+      <th class="owner-head">Owner</th>
       <th class="tags-head">Tags</th>
     </tr>
   </thead>
@@ -205,6 +209,19 @@
             {text(row, column.key)}
           </td>
         {/each}
+        <td class="owner">
+          <button
+            type="button"
+            class="owner-pick"
+            class:unset={row.owner === null}
+            title={row.owner ?? undefined}
+            aria-label="Owner of {row.cidr}: {row.owner ?? 'none'}"
+            onclick={(event) => {
+              const bounds = event.currentTarget.getBoundingClientRect();
+              onOwner(row.cidr, bounds.left, bounds.bottom + 4, event.currentTarget);
+            }}>{row.owner ?? DASH}</button
+          >
+        </td>
         <td class="tags">
           <TagsCell cidr={row.cidr} tags={row.tags} onChange={onTags} />
         </td>
@@ -259,6 +276,40 @@
   }
 
   .tags,
+  .owner-head {
+    padding-left: 12px;
+    color: var(--color-faint);
+    text-align: left;
+  }
+
+  td.owner {
+    padding-left: 6px;
+  }
+
+  .owner-pick {
+    max-width: 100%;
+    padding: 2px 6px;
+    overflow: hidden;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--color-muted);
+    font: inherit;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .owner-pick.unset {
+    color: var(--color-faint);
+  }
+
+  .owner-pick:hover,
+  .owner-pick:focus-visible {
+    background: var(--color-raised);
+    color: var(--color-text);
+  }
+
   .tags-head {
     padding: 0 var(--gutter) 0 12px;
     color: var(--color-faint);
