@@ -58,7 +58,7 @@ pub async fn check(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<RunSummary, String> {
-    workflow::check(&state, cidrs, |progress| emit_progress(&app, progress)).await
+    workflow::check(&state, cidrs, &|progress| emit_progress(&app, progress)).await
 }
 
 #[tauri::command]
@@ -67,7 +67,7 @@ pub async fn probe(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<RunSummary, String> {
-    workflow::probe(&state, cidrs, |progress| emit_progress(&app, progress)).await
+    workflow::probe(&state, cidrs, &|progress| emit_progress(&app, progress)).await
 }
 
 #[tauri::command]

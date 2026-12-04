@@ -74,7 +74,7 @@ export type RunProgress = {
   done: number;
   total: number;
   etaSeconds: number | null;
-  row: SubnetRow;
+  rows: SubnetRow[];
 };
 
 export type RunSummary = {
