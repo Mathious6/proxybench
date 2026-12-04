@@ -9,7 +9,6 @@ mod health;
 mod import;
 mod inventory;
 mod inventory_file;
-mod library;
 mod measurement;
 mod probe;
 mod proxy;

@@ -165,6 +165,7 @@ export function fixtureBackend(): Backend {
   let imports = 0;
   let active: Run | null = null;
   const listeners = new Set<(progress: RunProgress) => void>();
+  const located = new Set<(rows: SubnetRow[]) => void>();
 
   function scope(cidrs: string[] | null): SubnetRow[] {
     return cidrs ? rows.filter((row) => cidrs.includes(row.cidr)) : rows;
@@ -264,15 +265,18 @@ export function fixtureBackend(): Backend {
     rows: async () => copy(rows),
     importPaths: async (paths) => {
       await sleep(200);
-      if (active?.kind === "probe") {
-        throw "Wait for the probe to finish.";
-      }
       imports += 1;
       const added = [`198.19.${100 + imports * 2}.0/24`, `198.19.${101 + imports * 2}.0/24`];
       const grown = rows.length > 0 ? [rows[imports % rows.length].cidr] : [];
       rows = rows.map((row) => (grown.includes(row.cidr) ? { ...row, quantity: row.quantity + 10, health: null, probe: null } : row));
       rows = [...rows, ...added.map((cidr) => ({ cidr, country: null, quantity: 24 + paths.length, tags: [], health: null, probe: null }))];
-      return { rows: copy(rows), added, grown, skipped: 3 };
+      setTimeout(() => {
+        rows = rows.map((row) => (added.includes(row.cidr) ? { ...row, country: "NL" } : row));
+        for (const listener of located) {
+          listener(copy(rows));
+        }
+      }, 1500);
+      return { rows: copy(rows), added, grown, skipped: 3, locating: true };
     },
     setTags: async (cidr, tags) => {
       const clean: string[] = [];
@@ -319,6 +323,10 @@ export function fixtureBackend(): Backend {
     onProgress: async (handler) => {
       listeners.add(handler);
       return () => listeners.delete(handler);
+    },
+    onLocated: async (handler) => {
+      located.add(handler);
+      return () => located.delete(handler);
     },
     onDragDrop: async (handler) => {
       const over = (event: DragEvent) => {
