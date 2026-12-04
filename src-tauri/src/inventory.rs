@@ -51,7 +51,6 @@ impl Bucket {
         }
         self.health = None;
         self.probe = None;
-        self.revision += 1;
         true
     }
 }
@@ -79,6 +78,7 @@ pub struct Merge {
 #[derive(Clone, Default)]
 pub struct Inventory {
     buckets: BTreeMap<Subnet, Bucket>,
+    revisions: u64,
 }
 
 impl Inventory {
@@ -88,7 +88,13 @@ impl Inventory {
                 .into_iter()
                 .map(|bucket| (bucket.subnet, bucket))
                 .collect(),
+            revisions: 0,
         }
+    }
+
+    fn next_revision(&mut self) -> u64 {
+        self.revisions += 1;
+        self.revisions
     }
 
     pub fn merge(&mut self, groups: Vec<Group>) -> Merge {
@@ -98,15 +104,18 @@ impl Inventory {
         };
         for group in groups {
             let cidr = group.subnet.cidr();
+            let revision = self.next_revision();
             match self.buckets.get_mut(&group.subnet) {
                 Some(bucket) => {
                     if bucket.grow(group.proxies) {
+                        bucket.revision = revision;
                         merge.grown.push(cidr);
                     }
                 }
                 None => {
-                    self.buckets
-                        .insert(group.subnet, Bucket::new(group.subnet, group.proxies, None));
+                    let mut bucket = Bucket::new(group.subnet, group.proxies, None);
+                    bucket.revision = revision;
+                    self.buckets.insert(group.subnet, bucket);
                     merge.added.push(cidr);
                 }
             }
@@ -228,11 +237,14 @@ mod tests {
         Health::new(ok, tested, Failures::default(), at)
     }
 
-    fn fresh(host: &str) -> Stamp {
-        Stamp {
-            subnet: subnet(host),
-            revision: 0,
-        }
+    fn stamp(inventory: &Inventory, host: &str) -> Stamp {
+        inventory
+            .get(subnet(host))
+            .map(Bucket::stamp)
+            .unwrap_or(Stamp {
+                subnet: subnet(host),
+                revision: 0,
+            })
     }
 
     fn subnet(host: &str) -> Subnet {
@@ -259,6 +271,17 @@ mod tests {
         assert_eq!(second.grown, vec!["192.0.2.0/24"]);
         let grown = inventory.get(subnet("192.0.2.10")).unwrap();
         assert_eq!(grown.proxies.len(), 3);
+    }
+
+    #[test]
+    fn results_for_a_subnet_removed_and_imported_again_are_ignored() {
+        let mut inventory = Inventory::default();
+        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
+        let started = inventory.get(subnet("192.0.2.10")).unwrap().stamp();
+        inventory.remove(&[subnet("192.0.2.10")]);
+        inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
+        inventory.record_check(started, health(1, 1, 1));
+        assert_eq!(only_bucket(&inventory).health, None);
     }
 
     #[test]
@@ -289,7 +312,7 @@ mod tests {
         let bucket = only_bucket(&inventory);
         assert_eq!(bucket.health, None);
         assert_eq!(bucket.probe, None);
-        assert_eq!(bucket.revision, started.revision + 1);
+        assert_ne!(bucket.revision, started.revision);
         inventory.record_check(bucket.stamp(), health(2, 1, 1));
         assert_eq!(only_bucket(&inventory).health, Some(health(2, 1, 1)));
     }
@@ -298,7 +321,11 @@ mod tests {
     fn merge_clears_health_and_probe_when_a_subnet_grows() {
         let mut inventory = Inventory::default();
         inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
-        inventory.record_probe(fresh("192.0.2.10"), probe(42, 1, 1), health(42, 1, 1));
+        inventory.record_probe(
+            stamp(&inventory, "192.0.2.10"),
+            probe(42, 1, 1),
+            health(42, 1, 1),
+        );
         assert!(only_bucket(&inventory).health.is_some());
         assert!(only_bucket(&inventory).probe.is_some());
         inventory.merge(by_slash24(vec![proxy("192.0.2.11")]));
@@ -311,7 +338,11 @@ mod tests {
     fn merge_keeps_results_when_nothing_new_arrives() {
         let mut inventory = Inventory::default();
         inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
-        inventory.record_probe(fresh("192.0.2.10"), probe(42, 1, 1), health(42, 1, 1));
+        inventory.record_probe(
+            stamp(&inventory, "192.0.2.10"),
+            probe(42, 1, 1),
+            health(42, 1, 1),
+        );
         let merge = inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
         assert!(merge.grown.is_empty());
         assert_eq!(only_bucket(&inventory).probe, Some(probe(42, 1, 1)));
@@ -321,9 +352,13 @@ mod tests {
     fn record_check_sets_health_and_leaves_probe() {
         let mut inventory = Inventory::default();
         inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
-        inventory.record_probe(fresh("192.0.2.10"), probe(1, 1, 1), health(1, 1, 1));
+        inventory.record_probe(
+            stamp(&inventory, "192.0.2.10"),
+            probe(1, 1, 1),
+            health(1, 1, 1),
+        );
         inventory.record_check(
-            fresh("192.0.2.10"),
+            stamp(&inventory, "192.0.2.10"),
             Health::new(0, 2, Failures::default(), 99),
         );
         let bucket = only_bucket(&inventory);
@@ -338,7 +373,11 @@ mod tests {
     fn record_probe_also_updates_health() {
         let mut inventory = Inventory::default();
         inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
-        inventory.record_probe(fresh("192.0.2.10"), probe(7, 3, 4), health(7, 3, 4));
+        inventory.record_probe(
+            stamp(&inventory, "192.0.2.10"),
+            probe(7, 3, 4),
+            health(7, 3, 4),
+        );
         assert_eq!(
             only_bucket(&inventory).health,
             Some(Health::new(3, 4, Failures::default(), 7))
@@ -349,9 +388,13 @@ mod tests {
     fn records_ignore_unknown_subnets() {
         let mut inventory = Inventory::default();
         inventory.merge(by_slash24(vec![proxy("192.0.2.10")]));
-        inventory.record_probe(fresh("198.51.100.2"), probe(1, 1, 1), health(1, 1, 1));
+        inventory.record_probe(
+            stamp(&inventory, "198.51.100.2"),
+            probe(1, 1, 1),
+            health(1, 1, 1),
+        );
         inventory.record_check(
-            fresh("198.51.100.2"),
+            stamp(&inventory, "198.51.100.2"),
             Health::new(1, 1, Failures::default(), 1),
         );
         assert_eq!(only_bucket(&inventory).probe, None);

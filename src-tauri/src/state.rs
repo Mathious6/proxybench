@@ -77,7 +77,7 @@ impl AppState {
     }
 
     pub fn persist_inventory(&self) -> Result<(), String> {
-        let buckets = self.inventory()?.buckets();
-        self.inventory_file.save(&buckets)
+        let inventory = self.inventory()?;
+        self.inventory_file.save(&inventory.buckets())
     }
 }
