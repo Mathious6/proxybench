@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn lookup_retries_failed_batches() {
-        let requested: Ipv4Addr = "151.242.94.0".parse().unwrap();
+        let requested: Ipv4Addr = "203.0.113.0".parse().unwrap();
         let mut attempts = 0;
         let countries = lookup_with(&[requested], |_| {
             attempts += 1;
@@ -236,7 +236,7 @@ mod tests {
             }
         });
         assert_eq!(attempts, 2);
-        assert_eq!(countries.get("151.242.94.0/24"), Some(&"DE".into()));
+        assert_eq!(countries.get("203.0.113.0/24"), Some(&"DE".into()));
     }
 
     #[test]
@@ -306,19 +306,19 @@ mod tests {
     #[test]
     #[ignore = "hits the live api.country.is service"]
     fn lookup_resolves_live_subnets() {
-        let ips: Vec<Ipv4Addr> = ["140.82.121.3", "140.82.121.4", "140.82.121.5"]
+        let ips: Vec<Ipv4Addr> = ["1.1.1.1", "1.1.1.2", "1.1.1.3"]
             .iter()
             .map(|value| value.parse().unwrap())
             .collect();
         let countries = lookup(&ips);
-        assert!(countries.contains_key("140.82.121.0/24"));
+        assert!(countries.contains_key("1.1.1.0/24"));
     }
 
     #[test]
     fn lookup_decodes_bulk_response() {
         let rows: Vec<Lookup> =
-            serde_json::from_str(r#"[{"ip":"151.242.94.0","country":"DE"}]"#).unwrap();
-        assert_eq!(rows[0].ip, "151.242.94.0");
+            serde_json::from_str(r#"[{"ip":"203.0.113.0","country":"DE"}]"#).unwrap();
+        assert_eq!(rows[0].ip, "203.0.113.0");
         assert_eq!(rows[0].country.as_deref(), Some("DE"));
     }
 

@@ -215,14 +215,14 @@ mod tests {
         let name = filename(
             &tags(&["isp", "mobile"]),
             Some("fr"),
-            &bucket("51.194.38.2", 42),
+            &bucket("203.0.113.2", 42),
         );
-        assert_eq!(name, "isp-mobile_FR_51.194.38.0_24_42.txt");
+        assert_eq!(name, "isp-mobile_FR_203.0.113.0_24_42.txt");
     }
 
     #[test]
     fn category_is_the_filename_without_the_extension() {
-        let bucket = bucket("51.194.38.2", 42);
+        let bucket = bucket("203.0.113.2", 42);
         let category = category(&tags(&["isp", "mobile"]), Some("fr"), &bucket);
         assert_eq!(
             filename(&tags(&["isp", "mobile"]), Some("fr"), &bucket),
