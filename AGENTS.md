@@ -30,10 +30,11 @@
 - One fixed-size window, one page, dark only. A small desktop tool for people who manage HTTP proxy lists by IPv4 /24.
 - Accepted line format is host:port:user:pass, HTTP proxies, IPv4 hosts. Everything else is skipped and counted.
 - Two run verbs only: Check proves a /24 is alive through a few proxies; Probe measures Connect and TTFB through every proxy.
+- Owners are named people; each /24 has at most one. An owner may hold a webhook URL, stored for notifications.
 - Check runs on launch and after import when enabled in Settings. Settings own the target, limits, timeout and check sample.
 - Connect ends when the proxy answers CONNECT with 200. TTFB ends when origin headers arrive. Bodies are never read; connections are never reused.
 - Failed probes are dropped from percentiles, counted against OK and classified by a closed reason shown only on hover. Growing a /24 clears its results.
-- Export formats are adapters behind one port. The text format writes source lines verbatim, named by tags, country and subnet; several subnets bundle into one archive.
+- Export formats are adapters behind one port. The text format writes source lines verbatim, named by owner, tags, country and subnet; several subnets bundle into one archive.
 - Colour is emphasis, never a score: health uses dots, timings colour only outliers, OK colours on success ratio.
 
 ## Out Of Scope
@@ -64,7 +65,7 @@
 
 ## Architecture
 
-- Rust owns every rule: parsing, grouping, country lookup, check, probe, scheduling, inventory, tags, settings, export and persistence.
+- Rust owns every rule: parsing, grouping, country lookup, check, probe, scheduling, inventory, notes, owners, settings, export and persistence.
 - The frontend is a thin view over Tauri commands and events. It holds view state only: sort, filter, selection, page, open dialogs.
 - Commands never block the UI thread: disk, archive and network work runs off it, and every busy phase is visible in the bottom bar.
 - One frontend module talks to Tauri. A credential-free fixture stands in for it in a plain browser, for development and screenshots.
@@ -84,6 +85,7 @@
 ## Privacy
 
 - Credentials never appear in the UI, logs, errors, notices or anything except exported files.
+- Webhook URLs are secrets: stored in app data, shown only by host, never in logs, errors or exports.
 - Public issues, pull requests, commits, tests, release notes and docs never contain infrastructure details or account data.
 - Describe failures generically, such as "the VPN resolver" or "a stuck subnet", never with addresses, subnet lists or credentials.
 - Test fixtures use documentation address ranges and fake credentials only.
