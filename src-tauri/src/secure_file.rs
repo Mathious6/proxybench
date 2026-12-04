@@ -15,7 +15,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-pub fn open_truncating(path: &Path) -> std::io::Result<std::fs::File> {
+fn open_truncating(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let file = fs::OpenOptions::new()
         .write(true)
@@ -28,7 +28,7 @@ pub fn open_truncating(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 #[cfg(not(unix))]
-pub fn open_truncating(path: &Path) -> std::io::Result<std::fs::File> {
+fn open_truncating(path: &Path) -> std::io::Result<std::fs::File> {
     fs::OpenOptions::new()
         .write(true)
         .create(true)

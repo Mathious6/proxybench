@@ -1,5 +1,3 @@
-mod archive;
-mod aycd;
 mod cancel;
 mod clock;
 mod commands;
@@ -51,8 +49,8 @@ pub fn run() {
             commands::check,
             commands::probe,
             commands::stop,
-            commands::export_txt,
-            commands::export_aycd
+            commands::export_formats,
+            commands::export
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

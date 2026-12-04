@@ -1,23 +1,148 @@
-use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::Path;
+mod aycd;
+mod text;
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::inventory::Bucket;
+use crate::proxy::ProxyLine;
+use crate::secure_file;
+use crate::subnet::Subnet;
 use crate::tag::{Tag, TagBook};
 
-pub fn filename(tags: &[Tag], country: Option<&str>, bucket: &Bucket) -> String {
-    format!("{}.txt", category(tags, country, bucket))
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportFormat {
+    Text,
+    Aycd,
 }
 
-pub fn category(tags: &[Tag], country: Option<&str>, bucket: &Bucket) -> String {
-    let country = country
-        .and_then(valid_country)
-        .unwrap_or_else(|| "XX".into());
-    let ip = bucket.subnet.network();
-    let qty = bucket.proxies.len();
-    match tag_stem(tags) {
-        Some(tags) => format!("{tags}_{country}_{ip}_24_{qty}"),
-        None => format!("{country}_{ip}_24_{qty}"),
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Destination {
+    Folder,
+    #[serde(rename_all = "camelCase")]
+    File {
+        extension: &'static str,
+        default_name: &'static str,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct FormatSheet {
+    format: ExportFormat,
+    label: &'static str,
+    destination: Destination,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Exported {
+    pub proxies: usize,
+    pub file: String,
+}
+
+pub struct Listing<'a> {
+    pub name: String,
+    pub stem: Option<String>,
+    pub country: Option<String>,
+    pub subnet: Subnet,
+    pub proxies: &'a [ProxyLine],
+}
+
+pub struct Artifact {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+impl ExportFormat {
+    const ALL: [ExportFormat; 2] = [ExportFormat::Text, ExportFormat::Aycd];
+
+    pub fn sheets() -> Vec<FormatSheet> {
+        Self::ALL
+            .iter()
+            .map(|format| FormatSheet {
+                format: *format,
+                label: format.label(),
+                destination: format.destination(),
+            })
+            .collect()
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            ExportFormat::Text => "TXT files",
+            ExportFormat::Aycd => "AYCD JSON",
+        }
+    }
+
+    fn destination(self) -> Destination {
+        match self {
+            ExportFormat::Text => Destination::Folder,
+            ExportFormat::Aycd => Destination::File {
+                extension: "json",
+                default_name: "proxybench-aycd.json",
+            },
+        }
+    }
+
+    fn render(self, listings: &[Listing]) -> Result<Artifact, String> {
+        match self {
+            ExportFormat::Text => text::render(listings),
+            ExportFormat::Aycd => aycd::render(listings),
+        }
+    }
+}
+
+pub fn export(
+    format: ExportFormat,
+    path: &Path,
+    buckets: &[Bucket],
+    tags: &TagBook,
+) -> Result<Exported, String> {
+    if buckets.is_empty() {
+        return Err("Import proxies before exporting.".into());
+    }
+    let listings: Vec<Listing> = buckets
+        .iter()
+        .map(|bucket| Listing::new(bucket, &tags.get(&bucket.subnet.cidr())))
+        .collect();
+    let artifact = format.render(&listings)?;
+    let target = match format.destination() {
+        Destination::Folder => {
+            std::fs::create_dir_all(path).map_err(|err| io_error(path, err))?;
+            path.join(&artifact.name)
+        }
+        Destination::File { extension, .. } => with_extension(path, extension),
+    };
+    secure_file::write(&target, &artifact.bytes).map_err(|err| io_error(&target, err))?;
+    Ok(Exported {
+        proxies: listings.iter().map(|listing| listing.proxies.len()).sum(),
+        file: target
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    })
+}
+
+impl<'a> Listing<'a> {
+    fn new(bucket: &'a Bucket, tags: &[Tag]) -> Self {
+        let stem = tag_stem(tags);
+        let country = bucket.country.as_deref().and_then(valid_country);
+        let ip = bucket.subnet.network();
+        let qty = bucket.proxies.len();
+        let code = country.as_deref().unwrap_or("XX");
+        let name = match &stem {
+            Some(stem) => format!("{stem}_{code}_{ip}_24_{qty}"),
+            None => format!("{code}_{ip}_24_{qty}"),
+        };
+        Self {
+            name,
+            stem,
+            country,
+            subnet: bucket.subnet,
+            proxies: &bucket.proxies,
+        }
     }
 }
 
@@ -54,123 +179,15 @@ fn sanitize(value: &str) -> String {
     out
 }
 
-struct Bundle {
-    filename: String,
-    entries: Vec<(String, String)>,
-}
-
-fn bundle(buckets: &[Bucket], tags: &TagBook) -> Result<Bundle, String> {
-    if buckets.is_empty() {
-        return Err("Import proxies before exporting.".into());
+fn with_extension(path: &Path, extension: &str) -> PathBuf {
+    if path.extension().and_then(|value| value.to_str()) == Some(extension) {
+        path.to_owned()
+    } else {
+        let mut value = path.as_os_str().to_owned();
+        value.push(".");
+        value.push(extension);
+        value.into()
     }
-    let total: usize = buckets.iter().map(|bucket| bucket.proxies.len()).sum();
-    let mut entries: Vec<(String, String)> = buckets
-        .iter()
-        .map(|bucket| {
-            (
-                filename(
-                    &tags.get(&bucket.subnet.cidr()),
-                    bucket.country.as_deref(),
-                    bucket,
-                ),
-                body(bucket),
-            )
-        })
-        .collect();
-    entries.push((
-        format!("ALL_{total}.txt"),
-        entries.iter().map(|(_, text)| text.as_str()).collect(),
-    ));
-    Ok(Bundle {
-        filename: bundle_filename(buckets, tags, total),
-        entries,
-    })
-}
-
-fn bundle_filename(buckets: &[Bucket], tags: &TagBook, total: usize) -> String {
-    format!(
-        "{}_{}subnets_{}proxies_{}.zip",
-        bundle_prefix(buckets, tags),
-        buckets.len(),
-        total,
-        fingerprint(buckets)
-    )
-}
-
-fn fingerprint(buckets: &[Bucket]) -> String {
-    let mut cidrs: Vec<String> = buckets.iter().map(|b| b.subnet.cidr()).collect();
-    cidrs.sort();
-    let mut hasher = DefaultHasher::new();
-    cidrs.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
-}
-
-fn bundle_prefix(buckets: &[Bucket], tags: &TagBook) -> String {
-    if let Some(stem) = uniform_tag_stem(buckets, tags) {
-        return stem;
-    }
-    if let Some(code) = uniform_country(buckets) {
-        return code;
-    }
-    "MIXED".into()
-}
-
-fn uniform_tag_stem(buckets: &[Bucket], tags: &TagBook) -> Option<String> {
-    let mut stems = buckets
-        .iter()
-        .map(|bucket| tag_stem(&tags.get(&bucket.subnet.cidr())));
-    let stem = stems.next()?.as_ref()?.clone();
-    stems
-        .all(|other| other.as_deref() == Some(stem.as_str()))
-        .then_some(stem)
-}
-
-fn uniform_country(buckets: &[Bucket]) -> Option<String> {
-    let mut codes = buckets
-        .iter()
-        .map(|bucket| bucket.country.as_deref().and_then(valid_country));
-    let first = codes.next()?;
-    if !codes.all(|code| code == first) {
-        return None;
-    }
-    Some(first.unwrap_or_else(|| "XX".into()))
-}
-
-pub fn write_dir(dir: &Path, buckets: &[Bucket], tags: &TagBook) -> Result<usize, String> {
-    if buckets.is_empty() {
-        return Err("Import proxies before exporting.".into());
-    }
-    fs::create_dir_all(dir).map_err(|err| io_error(dir, err))?;
-    match buckets {
-        [single] => {
-            let path = dir.join(filename(
-                &tags.get(&single.subnet.cidr()),
-                single.country.as_deref(),
-                single,
-            ));
-            write_text(&path, &body(single))?;
-            Ok(1)
-        }
-        many => {
-            let bundle = bundle(many, tags)?;
-            let path = dir.join(&bundle.filename);
-            crate::archive::write_zip(&path, &bundle.entries)?;
-            Ok(1)
-        }
-    }
-}
-
-fn body(bucket: &Bucket) -> String {
-    let mut text = String::new();
-    for proxy in &bucket.proxies {
-        text.push_str(&proxy.source);
-        text.push('\n');
-    }
-    text
-}
-
-fn write_text(path: &Path, text: &str) -> Result<(), String> {
-    crate::secure_file::write(path, text.as_bytes()).map_err(|err| io_error(path, err))
 }
 
 fn io_error(path: &Path, err: std::io::Error) -> String {
@@ -178,16 +195,11 @@ fn io_error(path: &Path, err: std::io::Error) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use std::io::{Cursor, Read};
-    use std::path::PathBuf;
-    use zip::ZipArchive;
+    use std::fs;
 
-    use crate::proxy::ProxyLine;
-    use crate::subnet::Subnet;
-
-    fn bucket(host: &str, n: usize) -> Bucket {
+    pub fn bucket(host: &str, n: usize) -> Bucket {
         Bucket::new(
             Subnet::from_host(host.parse().unwrap()),
             (0..n)
@@ -203,120 +215,120 @@ mod tests {
         )
     }
 
-    fn tags(values: &[&str]) -> Vec<Tag> {
+    pub fn tags(values: &[&str]) -> Vec<Tag> {
         values
             .iter()
             .filter_map(|value| Tag::parse(value))
             .collect()
     }
 
-    #[test]
-    fn filename_joins_sanitized_tags_country_ip_and_qty() {
-        let name = filename(
-            &tags(&["isp", "mobile"]),
-            Some("fr"),
-            &bucket("203.0.113.2", 42),
-        );
-        assert_eq!(name, "isp-mobile_FR_203.0.113.0_24_42.txt");
+    pub fn listings<'a>(buckets: &'a [Bucket], tags: &[Tag]) -> Vec<Listing<'a>> {
+        buckets
+            .iter()
+            .map(|bucket| Listing::new(bucket, tags))
+            .collect()
     }
 
-    #[test]
-    fn category_is_the_filename_without_the_extension() {
-        let bucket = bucket("203.0.113.2", 42);
-        let category = category(&tags(&["isp", "mobile"]), Some("fr"), &bucket);
-        assert_eq!(
-            filename(&tags(&["isp", "mobile"]), Some("fr"), &bucket),
-            format!("{category}.txt")
-        );
-    }
-
-    #[test]
-    fn filename_starts_with_country_when_tags_are_missing() {
-        let name = filename(&[], None, &bucket("192.0.2.10", 1));
-        assert_eq!(name, "XX_192.0.2.0_24_1.txt");
-        let named = filename(&[], Some("FR"), &bucket("192.0.2.10", 1));
-        assert_eq!(named, "FR_192.0.2.0_24_1.txt");
-    }
-
-    #[test]
-    fn filename_strips_unsafe_tag_characters() {
-        let name = filename(
-            &tags(&["ISP Mobile!", "../x"]),
-            Some("US"),
-            &bucket("198.51.100.2", 3),
-        );
-        assert_eq!(name, "isp-mobile-x_US_198.51.100.0_24_3.txt");
-    }
-
-    fn temp_dir() -> PathBuf {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    pub fn temp_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "proxybench-export-{}-{}-{}",
+            "proxybench-export-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            uuid::Uuid::new_v4()
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
 
     #[test]
-    fn write_dir_writes_verbatim_sources() {
+    fn listing_name_joins_sanitized_tags_country_ip_and_qty() {
+        let buckets = [bucket("203.0.113.2", 42)];
+        let listing = &listings(&buckets, &tags(&["isp", "mobile"]))[0];
+        assert_eq!(listing.name, "isp-mobile_FR_203.0.113.0_24_42");
+    }
+
+    #[test]
+    fn listing_name_starts_with_country_when_tags_are_missing() {
+        let mut unknown = bucket("192.0.2.10", 1);
+        unknown.country = None;
+        let buckets = [unknown, bucket("198.51.100.2", 1)];
+        let named = listings(&buckets, &[]);
+        assert_eq!(named[0].name, "XX_192.0.2.0_24_1");
+        assert_eq!(named[1].name, "FR_198.51.100.0_24_1");
+    }
+
+    #[test]
+    fn listing_name_strips_unsafe_tag_characters() {
+        let mut american = bucket("198.51.100.2", 3);
+        american.country = Some("us".into());
+        let buckets = [american];
+        let listing = &listings(&buckets, &tags(&["ISP Mobile!", "../x"]))[0];
+        assert_eq!(listing.name, "isp-mobile-x_US_198.51.100.0_24_3");
+    }
+
+    #[test]
+    fn sheets_list_every_format_with_its_destination() {
+        let json = serde_json::to_value(ExportFormat::sheets()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!([
+                {"format": "text", "label": "TXT files", "destination": {"kind": "folder"}},
+                {"format": "aycd", "label": "AYCD JSON", "destination": {"kind": "file", "extension": "json", "defaultName": "proxybench-aycd.json"}}
+            ])
+        );
+    }
+
+    #[test]
+    fn export_rejects_an_empty_scope() {
         let dir = temp_dir();
-        let mut bucket = bucket("192.0.2.10", 0);
-        bucket.proxies.push(ProxyLine {
-            host: "192.0.2.10".parse().unwrap(),
-            port: 8080,
-            username: "user".into(),
-            password: "pass".into(),
-            source: "  192.0.2.10:8080:user:p:ss  ".into(),
-        });
-        bucket.country = Some("FR".into());
-        let tags_path = dir.join("tags.json");
-        let mut store = TagBook::load(tags_path).unwrap();
-        store.set("192.0.2.0/24".into(), tags(&["isp"])).unwrap();
-        let written = write_dir(&dir.join("out"), &[bucket], &store).unwrap();
-        assert_eq!(written, 1);
-        let body = fs::read_to_string(dir.join("out").join("isp_FR_192.0.2.0_24_1.txt")).unwrap();
-        assert_eq!(body, "  192.0.2.10:8080:user:p:ss  \n");
+        let book = TagBook::load(dir.join("tags.json")).unwrap();
+        assert!(export(ExportFormat::Text, &dir, &[], &book).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn write_dir_rejects_empty_session() {
+    fn export_to_a_folder_names_the_file_after_the_scope() {
         let dir = temp_dir();
-        let store = TagBook::load(dir.join("tags.json")).unwrap();
-        assert!(write_dir(&dir.join("out"), &[], &store).is_err());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn write_dir_writes_one_bucket_when_given_one() {
-        let dir = temp_dir();
-        let store = TagBook::load(dir.join("tags.json")).unwrap();
-        let written = write_dir(
+        let book = TagBook::load(dir.join("tags.json")).unwrap();
+        let exported = export(
+            ExportFormat::Text,
             &dir.join("out"),
-            &[bucket("192.0.2.10", 1), bucket("198.51.100.2", 2)][0..1],
-            &store,
+            &[bucket("192.0.2.10", 2)],
+            &book,
         )
         .unwrap();
-        assert_eq!(written, 1);
-        assert!(dir.join("out").join("FR_192.0.2.0_24_1.txt").exists());
-        assert!(!dir.join("out").join("FR_198.51.100.0_24_2.txt").exists());
+        assert_eq!(
+            exported,
+            Exported {
+                proxies: 2,
+                file: "FR_192.0.2.0_24_2.txt".into()
+            }
+        );
+        assert!(dir.join("out").join(&exported.file).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_to_a_file_appends_the_format_extension() {
+        let dir = temp_dir();
+        let book = TagBook::load(dir.join("tags.json")).unwrap();
+        let exported = export(
+            ExportFormat::Aycd,
+            &dir.join("list.txt"),
+            &[bucket("192.0.2.10", 1)],
+            &book,
+        )
+        .unwrap();
+        assert_eq!(exported.file, "list.txt.json");
+        assert!(dir.join("list.txt.json").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
     #[test]
-    fn write_dir_sets_owner_only_permissions() {
+    fn export_overwrites_with_owner_only_permissions() {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let dir = temp_dir();
-        let out = dir.join("out");
-        fs::create_dir_all(&out).unwrap();
-        let path = out.join("FR_192.0.2.0_24_1.txt");
+        let path = dir.join("FR_192.0.2.0_24_1.txt");
         fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -324,154 +336,10 @@ mod tests {
             .mode(0o644)
             .open(&path)
             .unwrap();
-        let store = TagBook::load(dir.join("tags.json")).unwrap();
-        write_dir(&out, &[bucket("192.0.2.10", 1)], &store).unwrap();
+        let book = TagBook::load(dir.join("tags.json")).unwrap();
+        export(ExportFormat::Text, &dir, &[bucket("192.0.2.10", 1)], &book).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn bundle_names_uniform_tagged_scopes_after_the_shared_tag_stem() {
-        let dir = temp_dir();
-        let mut store = TagBook::load(dir.join("tags.json")).unwrap();
-        store.set("192.0.2.0/24".into(), tags(&["isp"])).unwrap();
-        store.set("198.51.100.0/24".into(), tags(&["isp"])).unwrap();
-        let bundle = bundle(
-            &[bucket("192.0.2.10", 2), bucket("198.51.100.2", 3)],
-            &store,
-        )
-        .unwrap();
-        assert!(bundle.filename.starts_with("isp_2subnets_5proxies_"));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn bundle_names_partially_known_countries_as_mixed() {
-        let dir = temp_dir();
-        let store = TagBook::load(dir.join("tags.json")).unwrap();
-        let mut first = bucket("192.0.2.10", 1);
-        first.country = Some("FR".into());
-        let mut second = bucket("198.51.100.2", 1);
-        second.country = None;
-        let bundle = bundle(&[first, second], &store).unwrap();
-        assert!(bundle.filename.starts_with("MIXED_2subnets_2proxies_"));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn bundle_names_country_less_scopes_xx() {
-        let dir = temp_dir();
-        let store = TagBook::load(dir.join("tags.json")).unwrap();
-        let mut first = bucket("192.0.2.10", 1);
-        first.country = None;
-        let mut second = bucket("198.51.100.2", 2);
-        second.country = None;
-        let bundle = bundle(&[first, second], &store).unwrap();
-        assert!(bundle.filename.starts_with("XX_2subnets_3proxies_"));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn bundle_collects_per_subnet_entries_plus_the_combined_import_list() {
-        let dir = temp_dir();
-        let store = TagBook::load(dir.join("tags.json")).unwrap();
-        let bundle = bundle(
-            &[bucket("192.0.2.10", 2), bucket("198.51.100.2", 1)],
-            &store,
-        )
-        .unwrap();
-        assert_eq!(bundle.entries.len(), 3);
-        assert_eq!(
-            bundle.entries[0],
-            (
-                "FR_192.0.2.0_24_2.txt".into(),
-                "192.0.2.10:8080:user:0\n192.0.2.10:8080:user:1\n".into()
-            )
-        );
-        assert_eq!(
-            bundle.entries[1],
-            (
-                "FR_198.51.100.0_24_1.txt".into(),
-                "198.51.100.2:8080:user:0\n".into()
-            )
-        );
-        assert_eq!(bundle.entries[2].0, "ALL_3.txt");
-        assert_eq!(
-            bundle.entries[2].1,
-            format!("{}{}", bundle.entries[0].1, bundle.entries[1].1)
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn bundle_filenames_distinguish_distinct_scopes_sharing_the_same_aggregates() {
-        let dir = temp_dir();
-        let store = TagBook::load(dir.join("tags.json")).unwrap();
-        let first = bundle(
-            &[bucket("192.0.2.10", 3), bucket("198.51.100.2", 3)],
-            &store,
-        )
-        .unwrap();
-        let second = bundle(
-            &[bucket("192.0.2.10", 1), bucket("203.0.113.10", 5)],
-            &store,
-        )
-        .unwrap();
-        assert!(first.filename.starts_with("FR_2subnets_6proxies_"));
-        assert!(second.filename.starts_with("FR_2subnets_6proxies_"));
-        assert_ne!(first.filename, second.filename);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn bundle_filenames_follow_the_scope_not_the_member_content() {
-        let dir = temp_dir();
-        let store = TagBook::load(dir.join("tags.json")).unwrap();
-        let first = bundle(
-            &[bucket("192.0.2.10", 2), bucket("198.51.100.2", 1)],
-            &store,
-        )
-        .unwrap();
-        let second = bundle(
-            &[bucket("192.0.2.10", 3), bucket("198.51.100.2", 0)],
-            &store,
-        )
-        .unwrap();
-        assert_eq!(first.filename, second.filename);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn write_dir_writes_a_single_bundle_zip_when_several_buckets_are_selected() {
-        let dir = temp_dir();
-        let out = dir.join("out");
-        let store = TagBook::load(dir.join("tags.json")).unwrap();
-        let written = write_dir(
-            &out,
-            &[bucket("192.0.2.10", 1), bucket("198.51.100.2", 2)],
-            &store,
-        )
-        .unwrap();
-        assert_eq!(written, 1);
-        let produced: Vec<String> = fs::read_dir(&out)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(produced.len(), 1);
-        let zip_name = produced.first().unwrap();
-        assert!(zip_name.starts_with("FR_2subnets_3proxies_"));
-        assert!(zip_name.ends_with(".zip"));
-        let bytes = fs::read(out.join(zip_name)).unwrap();
-        let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
-        assert_eq!(archive.len(), 3);
-        let mut combined = archive.by_name("ALL_3.txt").unwrap();
-        let mut body = String::new();
-        combined.read_to_string(&mut body).unwrap();
-        assert_eq!(
-            body,
-            "192.0.2.10:8080:user:0\n198.51.100.2:8080:user:0\n198.51.100.2:8080:user:1\n"
-        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

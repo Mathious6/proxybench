@@ -9,7 +9,7 @@
   import Toolbar from "./lib/Toolbar.svelte";
   import UpdateControl from "./lib/UpdateControl.svelte";
   import { plural } from "./lib/format";
-  import { ipc, type DragDrop, type RunKind, type RunProgress, type Settings, type SettingsSheet, type SubnetRow } from "./lib/ipc";
+  import { ipc, type DragDrop, type FormatSheet, type RunKind, type RunProgress, type Settings, type SettingsSheet, type SubnetRow } from "./lib/ipc";
   import { View } from "./lib/view.svelte";
 
   type OpenMenu = { x: number; y: number; label: string; entries: MenuEntry[]; trigger: HTMLElement };
@@ -17,6 +17,7 @@
   let rows = $state<SubnetRow[]>([]);
   let loaded = $state(false);
   let sheet = $state<SettingsSheet | null>(null);
+  let formats = $state<FormatSheet[]>([]);
   let activity = $state<Activity | null>(null);
   let notice = $state<Notice | null>(null);
   let busy = $state(false);
@@ -184,17 +185,13 @@
     }
   }
 
-  async function exportTxt(cidrs: string[] | null) {
-    const folder = await ipc.pickFolder().catch(fail);
-    if (folder) {
-      await act(async () => info(`Exported ${plural(await ipc.exportTxt(folder, cidrs), "file", "files")}`));
-    }
-  }
-
-  async function exportAycd(cidrs: string[] | null) {
-    const path = await ipc.pickAycdFile().catch(fail);
+  async function exportAs(format: FormatSheet, cidrs: string[] | null) {
+    const path = await ipc.pickDestination(format).catch(fail);
     if (path) {
-      await act(async () => info(`Exported ${plural(await ipc.exportAycd(path, cidrs), "proxy", "proxies")} for AYCD`));
+      await act(async () => {
+        const exported = await ipc.export(format.format, path, cidrs);
+        info(`Exported ${plural(exported.proxies, "proxy", "proxies")} to ${exported.file}`);
+      });
     }
   }
 
@@ -243,10 +240,12 @@
       y: bounds.bottom + 4,
       label: "Export",
       trigger,
-      entries: [
-        { label: "TXT files", tone: "plain", disabled: !canExport, act: () => void exportTxt(scope) },
-        { label: "AYCD JSON", tone: "plain", disabled: !canExport, act: () => void exportAycd(scope) },
-      ],
+      entries: formats.map((format) => ({
+        label: format.label,
+        tone: "plain",
+        disabled: !canExport,
+        act: () => void exportAs(format, scope),
+      })),
     };
   }
 
@@ -261,8 +260,12 @@
       entries: [
         { label: "Check", tone: "plain", disabled: !canEdit, act: () => void start("check", scope) },
         { label: "Probe", tone: "plain", disabled: !idle || probing, act: () => void start("probe", scope) },
-        { label: "Export TXT", tone: "plain", disabled: !canExport, act: () => void exportTxt(scope) },
-        { label: "Export AYCD JSON", tone: "plain", disabled: !canExport, act: () => void exportAycd(scope) },
+        ...formats.map((format): MenuEntry => ({
+          label: `Export ${format.label}`,
+          tone: "plain",
+          disabled: !canExport,
+          act: () => void exportAs(format, scope),
+        })),
         {
           label: many ? `Remove ${plural(scope.length, "subnet", "subnets")}` : "Remove",
           tone: "danger",
@@ -307,9 +310,10 @@
 
   async function load() {
     try {
-      const [stored, saved] = await Promise.all([ipc.rows(), ipc.settings()]);
+      const [stored, saved, exportable] = await Promise.all([ipc.rows(), ipc.settings(), ipc.exportFormats()]);
       rows = stored;
       sheet = saved;
+      formats = exportable;
       loaded = true;
       if (saved.current.autoCheck && stored.length > 0) {
         void start("check", null);

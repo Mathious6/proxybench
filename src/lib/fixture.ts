@@ -1,6 +1,7 @@
 import {
   REPOSITORY,
   type Backend,
+  type FormatSheet,
   type Health,
   type HealthStatus,
   type Probe,
@@ -23,6 +24,11 @@ const DEFAULTS: Settings = {
   autoCheck: true,
   checkSample: 2,
 };
+
+const FORMATS: FormatSheet[] = [
+  { format: "text", label: "TXT files", destination: { kind: "folder" } },
+  { format: "aycd", label: "AYCD JSON", destination: { kind: "file", extension: "json", defaultName: "proxybench-aycd.json" } },
+];
 
 const LIMITS: Limits = {
   inFlight: { min: 8, max: 1024 },
@@ -296,13 +302,13 @@ export function fixtureBackend(): Backend {
         active.stopped = true;
       }
     },
-    exportTxt: async (_path, cidrs) => {
+    exportFormats: async () => copy(FORMATS),
+    export: async (format, _path, cidrs) => {
       await sleep(150);
-      return scope(cidrs).length > 0 ? 1 : 0;
-    },
-    exportAycd: async (_path, cidrs) => {
-      await sleep(150);
-      return scope(cidrs).reduce((sum, row) => sum + row.quantity, 0);
+      const scoped = scope(cidrs);
+      const proxies = scoped.reduce((sum, row) => sum + row.quantity, 0);
+      const file = format === "aycd" ? "proxybench-aycd.json" : scoped.length === 1 ? `${scoped[0].cidr.replace("/", "_")}.txt` : "bundle.zip";
+      return { proxies, file };
     },
     onProgress: async (handler) => {
       listeners.add(handler);
@@ -332,8 +338,7 @@ export function fixtureBackend(): Backend {
       };
     },
     pickFiles: async () => ["proxies.txt"],
-    pickFolder: async () => "exports",
-    pickAycdFile: async () => "proxybench-aycd.json",
+    pickDestination: async (sheet) => (sheet.destination.kind === "file" ? sheet.destination.defaultName : "exports"),
     version: async () => __APP_VERSION__,
     openRepository: async () => {
       window.open(REPOSITORY, "_blank", "noopener");

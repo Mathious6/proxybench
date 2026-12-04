@@ -2,6 +2,7 @@ use std::path::Path;
 
 use tauri::{AppHandle, Emitter, State};
 
+use crate::export::{ExportFormat, Exported, FormatSheet};
 use crate::library;
 use crate::settings::{Settings, SettingsSheet};
 use crate::state::AppState;
@@ -75,21 +76,18 @@ pub fn stop(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub fn export_txt(
-    path: String,
-    cidrs: Option<Vec<String>>,
-    state: State<'_, AppState>,
-) -> Result<usize, String> {
-    library::export_txt(&state, Path::new(&path), cidrs)
+pub fn export_formats() -> Vec<FormatSheet> {
+    ExportFormat::sheets()
 }
 
 #[tauri::command]
-pub fn export_aycd(
+pub fn export(
+    format: ExportFormat,
     path: String,
     cidrs: Option<Vec<String>>,
     state: State<'_, AppState>,
-) -> Result<usize, String> {
-    library::export_aycd(&state, Path::new(&path), cidrs)
+) -> Result<Exported, String> {
+    library::export(&state, format, Path::new(&path), cidrs)
 }
 
 fn emit_progress(app: &AppHandle, progress: RunProgress) {
