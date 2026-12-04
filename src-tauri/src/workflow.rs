@@ -461,13 +461,8 @@ mod tests {
         let earlier = crate::health::Health::new(1, 1, crate::failure::Failures::default(), 5);
         state
             .update_inventory(|inventory| {
-                inventory.record_check(
-                    Stamp {
-                        subnet,
-                        revision: 0,
-                    },
-                    earlier,
-                )
+                let stamp = inventory.get(subnet).map(Bucket::stamp).unwrap();
+                inventory.record_check(stamp, earlier)
             })
             .unwrap();
         let stopper = async {

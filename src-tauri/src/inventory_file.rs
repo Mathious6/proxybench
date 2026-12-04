@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::country::Country;
-use crate::failure::Failures;
+use crate::failure::{Failure, Failures};
 use crate::health::Health;
 use crate::inventory::Bucket;
 use crate::measurement::Probe;
@@ -152,7 +152,7 @@ fn decode_bucket(stored: DiskBucket) -> Option<Bucket> {
         Some(health) => Some(Health::new(
             health.ok,
             health.tested,
-            serde_json::from_value(health.failures).unwrap_or_default(),
+            known_failures(health.failures),
             health.at,
         )),
         None => probe
@@ -200,6 +200,17 @@ fn parse_source(line: &str, subnet: Subnet) -> Option<ProxyLine> {
     Some(parsed)
 }
 
+fn known_failures(stored: serde_json::Value) -> Failures {
+    let serde_json::Value::Object(entries) = stored else {
+        return Failures::default();
+    };
+    let known: serde_json::Map<String, serde_json::Value> = entries
+        .into_iter()
+        .filter(|(key, _)| serde_json::from_value::<Failure>(key.clone().into()).is_ok())
+        .collect();
+    serde_json::from_value(known.into()).unwrap_or_default()
+}
+
 fn json_error(err: serde_json::Error) -> String {
     format!(
         "Could not read inventory (line {} column {})",
@@ -211,7 +222,6 @@ fn json_error(err: serde_json::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::failure::Failure;
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -297,13 +307,12 @@ mod tests {
         let (dir, file) = temp_file();
         write_json(
             &dir,
-            r#"{"buckets":[{"cidr":"192.0.2.0/24","country":null,"proxies":["192.0.2.10:8080:user:pass"],"health":{"ok":0,"tested":1,"at":3,"failures":{"gone":1}}}]}"#,
+            r#"{"buckets":[{"cidr":"192.0.2.0/24","country":null,"proxies":["192.0.2.10:8080:user:pass"],"health":{"ok":0,"tested":1,"at":3,"failures":{"gone":1,"timeout":1}}}]}"#,
         );
         let loaded = file.load().unwrap();
-        assert_eq!(
-            loaded[0].health,
-            Some(Health::new(0, 1, Failures::default(), 3))
-        );
+        let mut timeout = Failures::default();
+        timeout.record(Failure::Timeout);
+        assert_eq!(loaded[0].health, Some(Health::new(0, 1, timeout, 3)));
         let _ = fs::remove_dir_all(&dir);
     }
 
