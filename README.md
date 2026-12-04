@@ -87,9 +87,9 @@ usually already have it. Windows installers are unsigned.
    measured. Results survive a restart. Adding proxies to a `/24` clears its
    status and timings.
 7. **Export** writes one `.txt` per subnet with the source lines verbatim,
-   named `[{tags}_]{CC}_{IP}_24_{qty}.txt`, for example
-   `isp-mobile_FR_192.0.2.0_24_42.txt`. No tags means the name starts with the
-   country code; no country means `XX`. Several subnets at once produce one
+   named `[{owner}_][{tags}_]{CC}_{IP}_24_{qty}.txt`, for example
+   `owner-a_isp-mobile_FR_192.0.2.0_24_42.txt`. Without an owner or tags the
+   name starts with the country code; no country means `XX`. Several subnets at once produce one
    `.zip` with every subnet's file plus `ALL_<qty>.txt` holding every line.
    **AYCD JSON** writes one categorized file for the same scope.
 8. **Remove** in the right-click menu deletes the selected subnets, or the

@@ -34,10 +34,17 @@ export type SubnetRow = {
   cidr: string;
   country: string | null;
   quantity: number;
+  owner: string | null;
   tags: string[];
   health: Health | null;
   probe: Probe | null;
 };
+
+export type Owner = { name: string; webhookHost: string | null; subnets: number };
+
+export type OwnerBook = { owners: Owner[]; rows: SubnetRow[] };
+
+export type WebhookEdit = { kind: "keep" } | { kind: "clear" } | { kind: "set"; url: string };
 
 export type Settings = {
   target: string;
@@ -104,6 +111,11 @@ export type Backend = {
   importPaths: (paths: string[]) => Promise<ImportReport>;
   setTags: (cidr: string, tags: string[]) => Promise<string[]>;
   remove: (cidrs: string[]) => Promise<SubnetRow[]>;
+  owners: () => Promise<OwnerBook>;
+  addOwner: (name: string, webhook: string | null) => Promise<OwnerBook>;
+  editOwner: (current: string, name: string, webhook: WebhookEdit) => Promise<OwnerBook>;
+  deleteOwner: (name: string) => Promise<OwnerBook>;
+  assignOwner: (cidrs: string[], owner: string | null) => Promise<OwnerBook>;
   settings: () => Promise<SettingsSheet>;
   saveSettings: (settings: Settings) => Promise<Settings>;
   check: (cidrs: string[] | null) => Promise<RunSummary>;
@@ -128,6 +140,11 @@ const tauriBackend: Backend = {
   importPaths: (paths) => invoke("import_paths", { paths }),
   setTags: (cidr, tags) => invoke("set_tags", { cidr, tags }),
   remove: (cidrs) => invoke("remove", { cidrs }),
+  owners: () => invoke("owners"),
+  addOwner: (name, webhook) => invoke("add_owner", { name, webhook }),
+  editOwner: (current, name, webhook) => invoke("edit_owner", { current, name, webhook }),
+  deleteOwner: (name) => invoke("delete_owner", { name }),
+  assignOwner: (cidrs, owner) => invoke("assign_owner", { cidrs, owner }),
   settings: () => invoke("settings"),
   saveSettings: (settings) => invoke("save_settings", { settings }),
   check: (cidrs) => invoke("check", { cidrs }),

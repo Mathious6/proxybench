@@ -10,6 +10,7 @@ import {
   type RunSummary,
   type Limits,
   type NumericSetting,
+  type OwnerBook,
   type Settings,
   type SubnetRow,
 } from "./ipc";
@@ -67,6 +68,13 @@ function validateSettings(next: Settings): string | null {
 
 const PROBED_AT = Date.UTC(2026, 9, 28, 14, 30);
 const COUNTRIES = ["US", "GB", "DE", "NL", "FR", "CA", "JP", "SG", null];
+type FixtureOwner = { name: string; webhookHost: string | null };
+
+const OWNERS: FixtureOwner[] = [
+  { name: "owner-a", webhookHost: "hooks.example.com" },
+  { name: "owner-b", webhookHost: null },
+];
+
 const TAGS = [["residential"], ["mobile", "eu"], [], ["checkout"], [], ["backup"], ["stable", "us"], [], ["retail"]];
 
 function cidrAt(index: number): string {
@@ -138,6 +146,7 @@ function seedRows(): SubnetRow[] {
       cidr,
       country: COUNTRIES[index % COUNTRIES.length],
       quantity: 12 + ((index * 37) % 240),
+      owner: index % 3 === 2 ? null : OWNERS[index % 3].name,
       tags: TAGS[index % TAGS.length],
       health: null,
       probe: null,
@@ -161,6 +170,7 @@ function copy<T>(value: T): T {
 export function fixtureBackend(): Backend {
   const params = new URLSearchParams(window.location.search);
   let rows: SubnetRow[] = params.get("empty") === "1" ? [] : seedRows();
+  let owners: FixtureOwner[] = params.get("empty") === "1" ? [] : copy(OWNERS);
   let settings: Settings = { ...DEFAULTS };
   let imports = 0;
   let active: Run | null = null;
@@ -169,6 +179,43 @@ export function fixtureBackend(): Backend {
 
   function scope(cidrs: string[] | null): SubnetRow[] {
     return cidrs ? rows.filter((row) => cidrs.includes(row.cidr)) : rows;
+  }
+
+  function ownerBook(): OwnerBook {
+    const sorted = [...owners].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+    return copy({
+      owners: sorted.map((owner) => ({ ...owner, subnets: rows.filter((row) => row.owner === owner.name).length })),
+      rows,
+    });
+  }
+
+  function ownerNamed(name: string): FixtureOwner {
+    const found = owners.find((owner) => owner.name.toLowerCase() === name.trim().toLowerCase());
+    if (!found) {
+      throw "That owner no longer exists.";
+    }
+    return found;
+  }
+
+  function cleanName(raw: string, current: FixtureOwner | null): string {
+    const name = raw.trim();
+    if (!name || name.length > 32) {
+      throw "Owner names are at most 32 printable characters.";
+    }
+    if (owners.some((owner) => owner !== current && owner.name.toLowerCase() === name.toLowerCase())) {
+      throw `An owner named ${name} already exists.`;
+    }
+    return name;
+  }
+
+  function webhookHost(url: string): string {
+    try {
+      const parsed = new URL(url.trim());
+      if (parsed.protocol === "https:" && parsed.hostname && !parsed.username) {
+        return parsed.hostname;
+      }
+    } catch {}
+    throw "Enter an HTTPS webhook URL.";
   }
 
   function replace(next: SubnetRow) {
@@ -269,7 +316,7 @@ export function fixtureBackend(): Backend {
       const added = [`198.19.${100 + imports * 2}.0/24`, `198.19.${101 + imports * 2}.0/24`];
       const grown = rows.length > 0 ? [rows[imports % rows.length].cidr] : [];
       rows = rows.map((row) => (grown.includes(row.cidr) ? { ...row, quantity: row.quantity + 10, health: null, probe: null } : row));
-      rows = [...rows, ...added.map((cidr) => ({ cidr, country: null, quantity: 24 + paths.length, tags: [], health: null, probe: null }))];
+      rows = [...rows, ...added.map((cidr) => ({ cidr, country: null, quantity: 24 + paths.length, owner: null, tags: [], health: null, probe: null }))];
       setTimeout(() => {
         rows = rows.map((row) => (added.includes(row.cidr) ? { ...row, country: "NL" } : row));
         for (const listener of located) {
@@ -294,6 +341,32 @@ export function fixtureBackend(): Backend {
       }
       rows = rows.filter((row) => !cidrs.includes(row.cidr));
       return copy(rows);
+    },
+    owners: async () => ownerBook(),
+    addOwner: async (raw, webhook) => {
+      const name = cleanName(raw, null);
+      const host = webhook?.trim() ? webhookHost(webhook) : null;
+      owners = [...owners, { name, webhookHost: host }];
+      return ownerBook();
+    },
+    editOwner: async (current, raw, webhook) => {
+      const owner = ownerNamed(current);
+      const name = cleanName(raw, owner);
+      const host = webhook.kind === "keep" ? owner.webhookHost : webhook.kind === "clear" ? null : webhookHost(webhook.url);
+      rows = rows.map((row) => (row.owner === owner.name ? { ...row, owner: name } : row));
+      owners = owners.map((item) => (item === owner ? { name, webhookHost: host } : item));
+      return ownerBook();
+    },
+    deleteOwner: async (name) => {
+      const owner = ownerNamed(name);
+      owners = owners.filter((item) => item !== owner);
+      rows = rows.map((row) => (row.owner === owner.name ? { ...row, owner: null } : row));
+      return ownerBook();
+    },
+    assignOwner: async (cidrs, name) => {
+      const owner = name === null ? null : ownerNamed(name).name;
+      rows = rows.map((row) => (cidrs.includes(row.cidr) ? { ...row, owner } : row));
+      return ownerBook();
     },
     settings: async () => copy({ current: settings, defaults: DEFAULTS, limits: LIMITS }),
     saveSettings: async (next) => {
