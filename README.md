@@ -78,6 +78,10 @@ usually already have it. Windows installers are unsigned.
 4. Tag subnets if you want. Tags are stored on this computer by subnet and
    survive the next import. Click a column header to sort, type in
    **Filter** to match subnet, country, owner, or tag.
+   **Owners** in the bottom bar names the people a subnet belongs to; assign
+   one from a row's Owner cell or its right-click menu. Each `/24` has at most
+   one owner. An owner can keep a webhook URL for notifications; it is stored
+   on this computer, shown only by host, and nothing is sent yet.
 5. Select rows with a click. Command-click on macOS or Ctrl-click on Windows
    toggles rows, Shift-click selects a range across pages, Command/Ctrl-A
    selects every filtered row, and Escape clears the selection. Probe,
