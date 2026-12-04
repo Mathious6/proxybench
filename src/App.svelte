@@ -10,7 +10,7 @@
   import Toolbar from "./lib/Toolbar.svelte";
   import UpdateControl from "./lib/UpdateControl.svelte";
   import { plural } from "./lib/format";
-  import { ipc, type DragDrop, type FormatSheet, type RunKind, type RunProgress, type Settings, type SettingsSheet, type SubnetRow } from "./lib/ipc";
+  import { ipc, type DragDrop, type FormatSheet, type Owner, type OwnerBook, type RunKind, type RunProgress, type Settings, type SettingsSheet, type SubnetRow } from "./lib/ipc";
   import { View } from "./lib/view.svelte";
 
   type OpenMenu = { x: number; y: number; label: string; entries: MenuEntry[]; trigger: HTMLElement };
@@ -19,6 +19,7 @@
   let loaded = $state(false);
   let sheet = $state<SettingsSheet | null>(null);
   let formats = $state<FormatSheet[]>([]);
+  let owners = $state<Owner[]>([]);
   let activity = $state<Activity | null>(null);
   let notice = $state<Notice | null>(null);
   let task = $state<string | null>(null);
@@ -235,6 +236,44 @@
     }
   }
 
+  function applyOwners(book: OwnerBook) {
+    owners = book.owners;
+    merge(book.rows);
+  }
+
+  async function assignOwner(cidrs: string[], owner: string | null) {
+    try {
+      applyOwners(await ipc.assignOwner(cidrs, owner));
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  function openOwnerMenu(scope: string[], x: number, y: number, trigger: HTMLElement) {
+    const current = new Set(rows.filter((row) => scope.includes(row.cidr)).map((row) => row.owner));
+    const shared = current.size === 1 ? [...current][0] : undefined;
+    menu = {
+      x,
+      y,
+      label: scope.length > 1 ? `Owner of ${plural(scope.length, "subnet", "subnets")}` : `Owner of ${scope[0]}`,
+      trigger,
+      entries: [
+        ...owners.map((owner): MenuEntry => ({
+          label: owner.name === shared ? `${owner.name} ✓` : owner.name,
+          tone: "plain",
+          disabled: owner.name === shared,
+          act: () => void assignOwner(scope, owner.name),
+        })),
+        {
+          label: owners.length === 0 ? "No owners yet" : "No owner",
+          tone: "plain",
+          disabled: shared === null,
+          act: () => void assignOwner(scope, null),
+        },
+      ],
+    };
+  }
+
   async function saveSettings(next: Settings): Promise<string | null> {
     try {
       const current = await ipc.saveSettings(next);
@@ -289,6 +328,7 @@
           disabled: !canExport,
           act: () => void exportAs(format, scope),
         })),
+        { label: "Owner…", tone: "plain", disabled: false, act: () => openOwnerMenu(scope, x, y, trigger) },
         {
           label: many ? `Remove ${plural(scope.length, "subnet", "subnets")}` : "Remove",
           tone: "danger",
@@ -345,8 +385,9 @@
 
   async function load() {
     try {
-      const [stored, saved, exportable] = await Promise.all([ipc.rows(), ipc.settings(), ipc.exportFormats()]);
+      const [stored, saved, exportable, book] = await Promise.all([ipc.rows(), ipc.settings(), ipc.exportFormats(), ipc.owners()]);
       rows = stored;
+      owners = book.owners;
       sheet = saved;
       formats = exportable;
       loaded = true;
@@ -408,7 +449,7 @@
     {#if loaded && rows.length === 0}
       <DropZone disabled={!canImport} onOpen={() => void openFiles()} />
     {:else if loaded}
-      <SubnetTable {view} checking={(cidr) => pending.has(cidr)} onMenu={openRowMenu} onTags={(cidr, tags) => void setTags(cidr, tags)} />
+      <SubnetTable {view} checking={(cidr) => pending.has(cidr)} onMenu={openRowMenu} onOwner={(cidr, x, y, trigger) => openOwnerMenu(view.menuScope(cidr), x, y, trigger)} onTags={(cidr, tags) => void setTags(cidr, tags)} />
       {#if view.ordered.length === 0}
         <div class="no-match">
           <p>{view.query.trim() ? `No subnets match "${view.query.trim()}"` : `No ${view.status} subnets`}</p>

@@ -77,7 +77,7 @@ usually already have it. Windows installers are unsigned.
    when a Probe starts.
 4. Tag subnets if you want. Tags are stored on this computer by subnet and
    survive the next import. Click a column header to sort, type in
-   **Filter** to match subnet, country, or tag.
+   **Filter** to match subnet, country, owner, or tag.
 5. Select rows with a click. Command-click on macOS or Ctrl-click on Windows
    toggles rows, Shift-click selects a range across pages, Command/Ctrl-A
    selects every filtered row, and Escape clears the selection. Probe,
