@@ -124,7 +124,9 @@ all the way to the target's response headers.
 | Last probe | When that `/24` last finished a Probe.                                                       |
 
 Each probe uses a fresh TCP connection. Reuse would zero Connect. Failures
-are left out of the timings and counted against OK.
+are left out of the timings and counted against OK. Hover OK to see why they
+failed: unreachable, closed by proxy, proxy auth refused, refused by proxy,
+timed out, TLS failed or no origin reply.
 
 Timings show milliseconds, or seconds above one second. A median under
 500 ms is green; anything over 1500 ms is red. OK is green at 80% success and

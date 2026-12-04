@@ -32,7 +32,7 @@
 - Two run verbs only: Check proves a /24 is alive through a few proxies; Probe measures Connect and TTFB through every proxy.
 - Check runs on launch and after import when enabled in Settings. Settings own the target, limits, timeout and check sample.
 - Connect ends when the proxy answers CONNECT with 200. TTFB ends when origin headers arrive. Bodies are never read; connections are never reused.
-- Failed probes are dropped from percentiles and counted against OK. Growing a /24 clears its health and probe results.
+- Failed probes are dropped from percentiles, counted against OK and classified by a closed reason shown only on hover. Growing a /24 clears its results.
 - Export formats are adapters behind one port. The text format writes source lines verbatim, named by tags, country and subnet; several subnets bundle into one archive.
 - Colour is emphasis, never a score: health uses dots, timings colour only outliers, OK colours on success ratio.
 

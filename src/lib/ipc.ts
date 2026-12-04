@@ -10,10 +10,13 @@ import { fixtureBackend } from "./fixture";
 
 export type HealthStatus = "alive" | "partial" | "dead";
 
+export type Failure = "unreachable" | "closed" | "auth" | "rejected" | "timeout" | "tls" | "origin";
+
 export type Health = {
   status: HealthStatus;
   ok: number;
   tested: number;
+  failures: Partial<Record<Failure, number>>;
   at: number;
 };
 

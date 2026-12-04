@@ -133,7 +133,7 @@ mod tests {
     fn row_carries_health_and_probe() {
         let (dir, tags) = temp_tags();
         let mut checked = bucket();
-        checked.health = Some(Health::new(1, 1, 9));
+        checked.health = Some(Health::new(1, 1, crate::failure::Failures::default(), 9));
         let json = serde_json::to_value(SubnetRow::new(&checked, &tags)).unwrap();
         assert_eq!(json["health"]["status"], "alive");
         assert_eq!(json["health"]["at"], 9);

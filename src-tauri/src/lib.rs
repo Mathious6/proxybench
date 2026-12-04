@@ -4,6 +4,7 @@ mod commands;
 mod country;
 mod dns;
 mod export;
+mod failure;
 mod health;
 mod import;
 mod inventory;

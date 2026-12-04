@@ -1,3 +1,5 @@
+import type { Failure, SubnetRow } from "./ipc";
+
 export type Tone = "good" | "bad" | "plain" | "muted" | "faint";
 
 const FAST_MS = 500;
@@ -79,4 +81,26 @@ export function okTone(ok: number, tested: number): Tone {
     return "good";
   }
   return ratio < OK_LOW ? "bad" : "plain";
+}
+
+const FAILURES: Record<Failure, string> = {
+  unreachable: "unreachable",
+  closed: "closed by proxy",
+  auth: "proxy auth refused",
+  rejected: "refused by proxy",
+  timeout: "timed out",
+  tls: "TLS failed",
+  origin: "no origin reply",
+};
+
+export function failureTitle({ health, probe }: SubnetRow): string | undefined {
+  if (!health || health.ok >= health.tested) {
+    return undefined;
+  }
+  const reasons = (Object.keys(FAILURES) as Failure[])
+    .filter((failure) => (health.failures[failure] ?? 0) > 0)
+    .map((failure) => `${count(health.failures[failure] ?? 0)} ${FAILURES[failure]}`);
+  const run = probe?.at === health.at ? "" : "Last check: ";
+  const summary = `${run}${count(health.tested - health.ok)} of ${count(health.tested)} failed`;
+  return reasons.length > 0 ? `${summary}: ${reasons.join(", ")}` : summary;
 }

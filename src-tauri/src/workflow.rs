@@ -123,7 +123,11 @@ fn apply(state: &AppState, kind: RunKind, progress: &Progress) -> Option<SubnetR
     let mut inventory = state.inventory().ok()?;
     match kind {
         RunKind::Check => inventory.record_check(progress.subnet, progress.tally.health(at)),
-        RunKind::Probe => inventory.record_probe(progress.subnet, progress.tally.probe(at)),
+        RunKind::Probe => inventory.record_probe(
+            progress.subnet,
+            progress.tally.probe(at),
+            progress.tally.health(at),
+        ),
     }
     let tags = state.tags().ok()?;
     inventory
@@ -288,7 +292,7 @@ mod tests {
         });
         stock(&state, &[port]);
         let subnet = Subnet::from_host(Ipv4Addr::LOCALHOST);
-        let earlier = crate::health::Health::new(1, 1, 5);
+        let earlier = crate::health::Health::new(1, 1, crate::failure::Failures::default(), 5);
         state
             .update_inventory(|inventory| inventory.record_check(subnet, earlier))
             .unwrap();

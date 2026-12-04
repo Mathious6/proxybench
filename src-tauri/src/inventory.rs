@@ -109,9 +109,9 @@ impl Inventory {
         }
     }
 
-    pub fn record_probe(&mut self, subnet: Subnet, probe: Probe) {
+    pub fn record_probe(&mut self, subnet: Subnet, probe: Probe, health: Health) {
         if let Some(bucket) = self.buckets.get_mut(&subnet) {
-            bucket.health = Some(Health::new(probe.ok, probe.tested, probe.at));
+            bucket.health = Some(health);
             bucket.probe = Some(probe);
         }
     }
@@ -165,6 +165,7 @@ pub fn parse_subnets(cidrs: &[String]) -> Result<BTreeSet<Subnet>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::failure::Failures;
     use crate::subnet::by_slash24;
 
     fn proxy(host: &str) -> ProxyLine {
@@ -193,6 +194,10 @@ mod tests {
             ttfb_p50: Some(30.0),
             ttfb_p95: Some(40.0),
         }
+    }
+
+    fn health(at: u64, ok: usize, tested: usize) -> Health {
+        Health::new(ok, tested, Failures::default(), at)
     }
 
     fn subnet(host: &str) -> Subnet {
@@ -250,7 +255,7 @@ mod tests {
     fn merge_clears_health_and_probe_when_a_subnet_grows() {
         let mut inventory = Inventory::default();
         inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &HashMap::new());
-        inventory.record_probe(subnet("192.0.2.10"), probe(42, 1, 1));
+        inventory.record_probe(subnet("192.0.2.10"), probe(42, 1, 1), health(42, 1, 1));
         assert!(only_bucket(&inventory).health.is_some());
         assert!(only_bucket(&inventory).probe.is_some());
         inventory.merge(by_slash24(vec![proxy("192.0.2.11")]), &HashMap::new());
@@ -263,7 +268,7 @@ mod tests {
     fn merge_keeps_results_when_nothing_new_arrives() {
         let mut inventory = Inventory::default();
         inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &HashMap::new());
-        inventory.record_probe(subnet("192.0.2.10"), probe(42, 1, 1));
+        inventory.record_probe(subnet("192.0.2.10"), probe(42, 1, 1), health(42, 1, 1));
         let merge = inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &HashMap::new());
         assert!(merge.grown.is_empty());
         assert_eq!(only_bucket(&inventory).probe, Some(probe(42, 1, 1)));
@@ -273,10 +278,16 @@ mod tests {
     fn record_check_sets_health_and_leaves_probe() {
         let mut inventory = Inventory::default();
         inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &HashMap::new());
-        inventory.record_probe(subnet("192.0.2.10"), probe(1, 1, 1));
-        inventory.record_check(subnet("192.0.2.10"), Health::new(0, 2, 99));
+        inventory.record_probe(subnet("192.0.2.10"), probe(1, 1, 1), health(1, 1, 1));
+        inventory.record_check(
+            subnet("192.0.2.10"),
+            Health::new(0, 2, Failures::default(), 99),
+        );
         let bucket = only_bucket(&inventory);
-        assert_eq!(bucket.health, Some(Health::new(0, 2, 99)));
+        assert_eq!(
+            bucket.health,
+            Some(Health::new(0, 2, Failures::default(), 99))
+        );
         assert_eq!(bucket.probe, Some(probe(1, 1, 1)));
     }
 
@@ -284,16 +295,22 @@ mod tests {
     fn record_probe_also_updates_health() {
         let mut inventory = Inventory::default();
         inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &HashMap::new());
-        inventory.record_probe(subnet("192.0.2.10"), probe(7, 3, 4));
-        assert_eq!(only_bucket(&inventory).health, Some(Health::new(3, 4, 7)));
+        inventory.record_probe(subnet("192.0.2.10"), probe(7, 3, 4), health(7, 3, 4));
+        assert_eq!(
+            only_bucket(&inventory).health,
+            Some(Health::new(3, 4, Failures::default(), 7))
+        );
     }
 
     #[test]
     fn records_ignore_unknown_subnets() {
         let mut inventory = Inventory::default();
         inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &HashMap::new());
-        inventory.record_probe(subnet("198.51.100.2"), probe(1, 1, 1));
-        inventory.record_check(subnet("198.51.100.2"), Health::new(1, 1, 1));
+        inventory.record_probe(subnet("198.51.100.2"), probe(1, 1, 1), health(1, 1, 1));
+        inventory.record_check(
+            subnet("198.51.100.2"),
+            Health::new(1, 1, Failures::default(), 1),
+        );
         assert_eq!(only_bucket(&inventory).probe, None);
     }
 

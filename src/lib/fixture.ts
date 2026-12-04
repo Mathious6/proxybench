@@ -119,10 +119,16 @@ function measure(row: SubnetRow, at: number): Probe {
   };
 }
 
+function health(ok: number, tested: number, at: number): Health {
+  const failed = tested - ok;
+  const timeout = Math.ceil(failed / 2);
+  const failures = failed === 0 ? {} : { timeout, closed: failed - timeout };
+  return { status: status(ok, tested), ok, tested, failures, at };
+}
+
 function sampleHealth(row: SubnetRow, sample: number, at: number): Health {
   const tested = Math.min(sample, row.quantity);
-  const ok = Math.round(tested * quality(row.cidr));
-  return { status: status(ok, tested), ok, tested, at };
+  return health(Math.round(tested * quality(row.cidr)), tested, at);
 }
 
 function seedRows(): SubnetRow[] {
@@ -138,7 +144,7 @@ function seedRows(): SubnetRow[] {
     };
     if (index % 4 !== 3) {
       row.probe = measure(row, PROBED_AT - index * 3_600_000);
-      row.health = { status: status(row.probe.ok, row.probe.tested), ok: row.probe.ok, tested: row.probe.tested, at: row.probe.at };
+      row.health = health(row.probe.ok, row.probe.tested, row.probe.at);
     }
     return row;
   });
@@ -242,7 +248,7 @@ export function fixtureBackend(): Backend {
           ...row,
           country: row.country ?? "US",
           probe: measured,
-          health: { status: status(measured.ok, measured.tested), ok: measured.ok, tested: measured.tested, at: measured.at },
+          health: health(measured.ok, measured.tested, measured.at),
         };
         replace(next);
         done.push(next);
