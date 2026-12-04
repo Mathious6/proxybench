@@ -92,7 +92,7 @@ export type FormatSheet = { format: ExportFormat; label: string; destination: De
 
 export type Exported = { proxies: number; file: string };
 
-export type DragDrop = { kind: "over" } | { kind: "leave" } | { kind: "drop"; paths: string[] };
+export type DragDrop = { kind: "enter"; paths: string[] } | { kind: "over" } | { kind: "leave" } | { kind: "drop"; paths: string[] };
 
 export type AvailableUpdate = {
   version: string;
@@ -140,7 +140,9 @@ const tauriBackend: Backend = {
   onDragDrop: (handler) =>
     getCurrentWebview().onDragDropEvent((event) => {
       const payload = event.payload;
-      if (payload.type === "drop") {
+      if (payload.type === "enter") {
+        handler({ kind: "enter", paths: payload.paths });
+      } else if (payload.type === "drop") {
         handler({ kind: "drop", paths: payload.paths });
       } else if (payload.type === "leave") {
         handler({ kind: "leave" });
