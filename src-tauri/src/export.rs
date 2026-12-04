@@ -105,7 +105,7 @@ pub fn export(
     }
     let listings: Vec<Listing> = buckets
         .iter()
-        .map(|bucket| Listing::new(bucket, &tags.get(&bucket.subnet.cidr())))
+        .map(|bucket| Listing::new(bucket, tags.get(bucket.subnet)))
         .collect();
     let artifact = format.render(&listings)?;
     let target = match format.destination() {
@@ -128,7 +128,7 @@ pub fn export(
 impl<'a> Listing<'a> {
     fn new(bucket: &'a Bucket, tags: &[Tag]) -> Self {
         let stem = tag_stem(tags);
-        let country = bucket.country.as_deref().and_then(valid_country);
+        let country = bucket.country.as_deref().map(str::to_owned);
         let ip = bucket.subnet.network();
         let qty = bucket.proxies.len();
         let code = country.as_deref().unwrap_or("XX");
@@ -144,11 +144,6 @@ impl<'a> Listing<'a> {
             proxies: &bucket.proxies,
         }
     }
-}
-
-fn valid_country(code: &str) -> Option<String> {
-    (code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()))
-        .then(|| code.to_ascii_uppercase())
 }
 
 fn tag_stem(tags: &[Tag]) -> Option<String> {
@@ -197,6 +192,7 @@ fn io_error(path: &Path, err: std::io::Error) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::country::Country;
     use std::fs;
 
     pub fn bucket(host: &str, n: usize) -> Bucket {
@@ -211,7 +207,7 @@ pub(crate) mod tests {
                     source: format!("{host}:8080:user:{i}"),
                 })
                 .collect(),
-            Some("FR".into()),
+            Country::parse("FR"),
         )
     }
 
@@ -259,7 +255,7 @@ pub(crate) mod tests {
     #[test]
     fn listing_name_strips_unsafe_tag_characters() {
         let mut american = bucket("198.51.100.2", 3);
-        american.country = Some("us".into());
+        american.country = Country::parse("us");
         let buckets = [american];
         let listing = &listings(&buckets, &tags(&["ISP Mobile!", "../x"]))[0];
         assert_eq!(listing.name, "isp-mobile-x_US_198.51.100.0_24_3");

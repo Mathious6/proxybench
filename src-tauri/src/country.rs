@@ -20,6 +20,25 @@ const ROUND_DELAYS: [Duration; 3] = [
 const ATTEMPTS: usize = 3;
 const ROUNDS: usize = 4;
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(transparent)]
+pub struct Country(String);
+
+impl Country {
+    pub fn parse(code: &str) -> Option<Self> {
+        (code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_alphabetic()))
+            .then(|| Self(code.to_ascii_uppercase()))
+    }
+}
+
+impl std::ops::Deref for Country {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
 #[derive(Debug, serde::Deserialize)]
 struct Lookup {
     ip: String,
@@ -41,7 +60,7 @@ impl fmt::Display for LookupError {
     }
 }
 
-pub fn lookup(ips: &[Ipv4Addr]) -> HashMap<String, String> {
+pub fn lookup(ips: &[Ipv4Addr]) -> HashMap<Subnet, Country> {
     let agent = fetch_agent();
     lookup_with(ips, |batch| fetch(&agent, batch))
 }
@@ -50,7 +69,7 @@ fn fetch_agent() -> ureq::Agent {
     ureq::AgentBuilder::new().resolver(dns::resolve).build()
 }
 
-fn lookup_with<F>(ips: &[Ipv4Addr], mut send: F) -> HashMap<String, String>
+fn lookup_with<F>(ips: &[Ipv4Addr], mut send: F) -> HashMap<Subnet, Country>
 where
     F: FnMut(&[Ipv4Addr]) -> Result<Vec<Lookup>, LookupError>,
 {
@@ -105,7 +124,7 @@ where
 }
 
 fn record(
-    countries: &mut HashMap<String, String>,
+    countries: &mut HashMap<Subnet, Country>,
     requested: &HashSet<Ipv4Addr>,
     rows: Vec<Lookup>,
 ) {
@@ -114,8 +133,8 @@ fn record(
             continue;
         };
         if requested.contains(&ip) {
-            if let Some(country) = normalize(row.country.as_deref()) {
-                countries.insert(Subnet::from_host(ip).cidr(), country);
+            if let Some(country) = row.country.as_deref().and_then(Country::parse) {
+                countries.insert(Subnet::from_host(ip), country);
             }
         }
     }
@@ -140,18 +159,13 @@ fn fetch(agent: &ureq::Agent, ips: &[Ipv4Addr]) -> Result<Vec<Lookup>, LookupErr
     response.into_json().map_err(|_| LookupError::Decode)
 }
 
-fn normalize(value: Option<&str>) -> Option<String> {
-    let code = value?;
-    if code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_alphabetic()) {
-        Some(code.to_ascii_uppercase())
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cidr(value: &str) -> Subnet {
+        Subnet::parse_cidr(value).unwrap()
+    }
 
     fn ips(count: usize) -> Vec<Ipv4Addr> {
         (0..count)
@@ -194,8 +208,18 @@ mod tests {
             ])
         });
         assert_eq!(sent.len(), 2);
-        assert_eq!(countries.get("192.0.2.0/24"), Some(&"FR".into()));
-        assert_eq!(countries.get("198.51.100.0/24"), Some(&"DE".into()));
+        assert_eq!(
+            countries
+                .get(&cidr("192.0.2.0/24"))
+                .map(|country| &**country),
+            Some("FR")
+        );
+        assert_eq!(
+            countries
+                .get(&cidr("198.51.100.0/24"))
+                .map(|country| &**country),
+            Some("DE")
+        );
     }
 
     #[test]
@@ -236,7 +260,12 @@ mod tests {
             }
         });
         assert_eq!(attempts, 2);
-        assert_eq!(countries.get("203.0.113.0/24"), Some(&"DE".into()));
+        assert_eq!(
+            countries
+                .get(&cidr("203.0.113.0/24"))
+                .map(|country| &**country),
+            Some("DE")
+        );
     }
 
     #[test]
@@ -255,7 +284,12 @@ mod tests {
             }
         });
         assert_eq!(calls, ATTEMPTS + 1);
-        assert_eq!(countries.get("192.0.2.0/24"), Some(&"DE".into()));
+        assert_eq!(
+            countries
+                .get(&cidr("192.0.2.0/24"))
+                .map(|country| &**country),
+            Some("DE")
+        );
     }
 
     #[test]
@@ -285,10 +319,17 @@ mod tests {
         assert_eq!(bulk_calls, ATTEMPTS + 1);
         assert_eq!(single_calls, 1);
         assert_eq!(
-            countries.get(&Subnet::from_host(requested).cidr()),
-            Some(&"DE".into())
+            countries
+                .get(&Subnet::from_host(requested))
+                .map(|country| &**country),
+            Some("DE")
         );
-        assert_eq!(countries.get("198.51.100.0/24"), Some(&"DE".into()));
+        assert_eq!(
+            countries
+                .get(&cidr("198.51.100.0/24"))
+                .map(|country| &**country),
+            Some("DE")
+        );
     }
 
     #[test]
@@ -311,7 +352,7 @@ mod tests {
             .map(|value| value.parse().unwrap())
             .collect();
         let countries = lookup(&ips);
-        assert!(countries.contains_key("1.1.1.0/24"));
+        assert!(countries.contains_key(&cidr("1.1.1.0/24")));
     }
 
     #[test]
@@ -323,16 +364,15 @@ mod tests {
     }
 
     #[test]
-    fn normalize_uppercases_iso_alpha2() {
-        assert_eq!(normalize(Some("fr")), Some("FR".into()));
-        assert_eq!(normalize(Some("US")), Some("US".into()));
+    fn country_parse_uppercases_iso_alpha2() {
+        assert_eq!(Country::parse("fr").as_deref(), Some("FR"));
+        assert_eq!(Country::parse("US").as_deref(), Some("US"));
     }
 
     #[test]
-    fn normalize_rejects_empty_and_non_iso() {
-        assert_eq!(normalize(None), None);
-        assert_eq!(normalize(Some("")), None);
-        assert_eq!(normalize(Some("FRA")), None);
-        assert_eq!(normalize(Some("12")), None);
+    fn country_parse_rejects_empty_and_non_iso() {
+        assert_eq!(Country::parse(""), None);
+        assert_eq!(Country::parse("FRA"), None);
+        assert_eq!(Country::parse("12"), None);
     }
 }

@@ -1,5 +1,6 @@
 use serde::Serialize;
 
+use crate::country::Country;
 use crate::health::Health;
 use crate::inventory::Bucket;
 use crate::measurement::Probe;
@@ -9,7 +10,7 @@ use crate::tag::TagBook;
 #[serde(rename_all = "camelCase")]
 pub struct SubnetRow {
     pub cidr: String,
-    pub country: Option<String>,
+    pub country: Option<Country>,
     pub quantity: usize,
     pub tags: Vec<String>,
     pub health: Option<Health>,
@@ -23,7 +24,7 @@ impl SubnetRow {
             country: bucket.country.clone(),
             quantity: bucket.proxies.len(),
             tags: tags
-                .get(&cidr)
+                .get(bucket.subnet)
                 .iter()
                 .map(|tag| tag.as_str().to_string())
                 .collect(),
@@ -92,7 +93,7 @@ mod tests {
             password: "pass".into(),
             source: "192.0.2.10:8080:user:pass".into(),
         };
-        Bucket::new(subnet, vec![proxy], Some("FR".into()))
+        Bucket::new(subnet, vec![proxy], Country::parse("FR"))
     }
 
     fn temp_tags() -> (std::path::PathBuf, TagBook) {
@@ -111,8 +112,11 @@ mod tests {
     #[test]
     fn row_serializes_camel_case_with_nullable_results() {
         let (dir, mut tags) = temp_tags();
-        tags.set("192.0.2.0/24".into(), vec![Tag::parse("isp").unwrap()])
-            .unwrap();
+        tags.set(
+            Subnet::parse_cidr("192.0.2.0/24").unwrap(),
+            vec![Tag::parse("isp").unwrap()],
+        )
+        .unwrap();
         let row = SubnetRow::new(&bucket(), &tags);
         let json = serde_json::to_value(&row).unwrap();
         assert_eq!(

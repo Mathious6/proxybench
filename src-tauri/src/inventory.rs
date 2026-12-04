@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::country::Country;
 use crate::health::Health;
 use crate::measurement::Probe;
 use crate::proxy::ProxyLine;
@@ -9,13 +10,13 @@ use crate::subnet::{Group, Subnet};
 pub struct Bucket {
     pub subnet: Subnet,
     pub proxies: Vec<ProxyLine>,
-    pub country: Option<String>,
+    pub country: Option<Country>,
     pub health: Option<Health>,
     pub probe: Option<Probe>,
 }
 
 impl Bucket {
-    pub fn new(subnet: Subnet, proxies: Vec<ProxyLine>, country: Option<String>) -> Self {
+    pub fn new(subnet: Subnet, proxies: Vec<ProxyLine>, country: Option<Country>) -> Self {
         let mut bucket = Self {
             subnet,
             proxies: Vec::new(),
@@ -67,7 +68,7 @@ impl Inventory {
         }
     }
 
-    pub fn merge(&mut self, groups: Vec<Group>, countries: &HashMap<String, String>) -> Merge {
+    pub fn merge(&mut self, groups: Vec<Group>, countries: &HashMap<Subnet, Country>) -> Merge {
         let mut merge = Merge {
             added: Vec::new(),
             grown: Vec::new(),
@@ -77,7 +78,7 @@ impl Inventory {
             match self.buckets.get_mut(&group.subnet) {
                 Some(bucket) => {
                     if bucket.country.is_none() {
-                        bucket.country = countries.get(&cidr).cloned();
+                        bucket.country = countries.get(&group.subnet).cloned();
                     }
                     if bucket.absorb(group.proxies) > 0 {
                         bucket.clear_results();
@@ -85,7 +86,7 @@ impl Inventory {
                     }
                 }
                 None => {
-                    let country = countries.get(&cidr).cloned();
+                    let country = countries.get(&group.subnet).cloned();
                     self.buckets.insert(
                         group.subnet,
                         Bucket::new(group.subnet, group.proxies, country),
@@ -116,12 +117,9 @@ impl Inventory {
         }
     }
 
-    pub fn record_countries(&mut self, countries: &HashMap<String, String>) {
-        for (cidr, country) in countries {
-            let Some(subnet) = Subnet::parse_cidr(cidr) else {
-                continue;
-            };
-            if let Some(bucket) = self.buckets.get_mut(&subnet) {
+    pub fn record_countries(&mut self, countries: &HashMap<Subnet, Country>) {
+        for (subnet, country) in countries {
+            if let Some(bucket) = self.buckets.get_mut(subnet) {
                 bucket.country = Some(country.clone());
             }
         }
@@ -236,12 +234,21 @@ mod tests {
     fn merge_keeps_known_country_and_fills_missing_one() {
         let mut inventory = Inventory::default();
         let mut countries = HashMap::new();
-        countries.insert("192.0.2.0/24".to_string(), "FR".to_string());
+        countries.insert(
+            Subnet::parse_cidr("192.0.2.0/24").unwrap(),
+            Country::parse("FR").unwrap(),
+        );
         inventory.merge(by_slash24(vec![proxy("192.0.2.10")]), &countries);
         inventory.merge(by_slash24(vec![proxy("198.51.100.2")]), &HashMap::new());
         let mut later = HashMap::new();
-        later.insert("192.0.2.0/24".to_string(), "US".to_string());
-        later.insert("198.51.100.0/24".to_string(), "DE".to_string());
+        later.insert(
+            Subnet::parse_cidr("192.0.2.0/24").unwrap(),
+            Country::parse("US").unwrap(),
+        );
+        later.insert(
+            Subnet::parse_cidr("198.51.100.0/24").unwrap(),
+            Country::parse("DE").unwrap(),
+        );
         inventory.merge(
             by_slash24(vec![proxy("192.0.2.10"), proxy("198.51.100.2")]),
             &later,
@@ -334,15 +341,27 @@ mod tests {
     fn record_countries_refreshes_known_subnets_only() {
         let mut inventory = Inventory::default();
         let mut initial = HashMap::new();
-        initial.insert("192.0.2.0/24".to_string(), "FR".to_string());
-        initial.insert("198.51.100.0/24".to_string(), "DE".to_string());
+        initial.insert(
+            Subnet::parse_cidr("192.0.2.0/24").unwrap(),
+            Country::parse("FR").unwrap(),
+        );
+        initial.insert(
+            Subnet::parse_cidr("198.51.100.0/24").unwrap(),
+            Country::parse("DE").unwrap(),
+        );
         inventory.merge(
             by_slash24(vec![proxy("192.0.2.10"), proxy("198.51.100.2")]),
             &initial,
         );
         let mut refreshed = HashMap::new();
-        refreshed.insert("192.0.2.0/24".to_string(), "US".to_string());
-        refreshed.insert("203.0.113.0/24".to_string(), "NL".to_string());
+        refreshed.insert(
+            Subnet::parse_cidr("192.0.2.0/24").unwrap(),
+            Country::parse("US").unwrap(),
+        );
+        refreshed.insert(
+            Subnet::parse_cidr("203.0.113.0/24").unwrap(),
+            Country::parse("NL").unwrap(),
+        );
         inventory.record_countries(&refreshed);
         let buckets = inventory.buckets();
         assert_eq!(buckets.len(), 2);

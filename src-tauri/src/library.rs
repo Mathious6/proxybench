@@ -44,11 +44,12 @@ pub async fn import_paths(state: &AppState, paths: Vec<String>) -> Result<Import
 }
 
 pub fn set_tags(state: &AppState, cidr: String, tags: Vec<String>) -> Result<Vec<String>, String> {
+    let subnet = Subnet::parse_cidr(&cidr).ok_or("Unknown subnet.")?;
     let parsed: Vec<Tag> = tags.iter().filter_map(|raw| Tag::parse(raw)).collect();
     let mut book = state.tags()?;
-    book.set(cidr.clone(), parsed)?;
+    book.set(subnet, parsed)?;
     Ok(book
-        .get(&cidr)
+        .get(subnet)
         .iter()
         .map(|tag| tag.as_str().to_string())
         .collect())

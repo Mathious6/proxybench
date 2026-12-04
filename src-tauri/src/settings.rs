@@ -54,14 +54,14 @@ impl<T: Copy> From<&RangeInclusive<T>> for Bounds<T> {
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Limits {
+pub struct SettingsBounds {
     in_flight: Bounds<usize>,
     starts_per_second: Bounds<usize>,
     timeout_seconds: Bounds<u64>,
     check_sample: Bounds<usize>,
 }
 
-impl Limits {
+impl SettingsBounds {
     fn new() -> Self {
         Self {
             in_flight: (&IN_FLIGHT).into(),
@@ -76,7 +76,7 @@ impl Limits {
 pub struct SettingsSheet {
     current: Settings,
     defaults: Settings,
-    limits: Limits,
+    limits: SettingsBounds,
 }
 
 impl SettingsSheet {
@@ -84,7 +84,7 @@ impl SettingsSheet {
         Self {
             current,
             defaults: Settings::default(),
-            limits: Limits::new(),
+            limits: SettingsBounds::new(),
         }
     }
 }
