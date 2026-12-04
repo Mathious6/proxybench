@@ -29,6 +29,7 @@
     onPrevious,
     onNext,
     onSettings,
+    onOwners,
     onRepository,
   }: {
     activity: Activity | null;
@@ -47,6 +48,7 @@
     onPrevious: () => void;
     onNext: () => void;
     onSettings: () => void;
+    onOwners: () => void;
     onRepository: () => void;
   } = $props();
 
@@ -108,6 +110,7 @@
       <button type="button" class="link page" aria-label="Next page" disabled={!canNext} onclick={onNext}>›</button>
       <span class="divider" aria-hidden="true"></span>
     {/if}
+    <button type="button" class="link" onclick={onOwners}>Owners</button>
     <button type="button" class="link" disabled={!canSettings} title="Settings ({shortcut})" onclick={onSettings}>Settings</button>
     {#if version}
       <button type="button" class="link" title="Open the repository" onclick={onRepository}>v{version}</button>

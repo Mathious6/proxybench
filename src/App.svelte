@@ -5,12 +5,13 @@
   import DropOverlay, { inspectDrop, type Drop } from "./lib/DropOverlay.svelte";
   import DropZone from "./lib/DropZone.svelte";
   import Menu, { type MenuEntry } from "./lib/Menu.svelte";
+  import OwnersDialog from "./lib/OwnersDialog.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
   import SubnetTable from "./lib/SubnetTable.svelte";
   import Toolbar from "./lib/Toolbar.svelte";
   import UpdateControl from "./lib/UpdateControl.svelte";
   import { plural } from "./lib/format";
-  import { ipc, type DragDrop, type FormatSheet, type Owner, type OwnerBook, type RunKind, type RunProgress, type Settings, type SettingsSheet, type SubnetRow } from "./lib/ipc";
+  import { ipc, type DragDrop, type FormatSheet, type Owner, type OwnerBook, type RunKind, type WebhookEdit, type RunProgress, type Settings, type SettingsSheet, type SubnetRow } from "./lib/ipc";
   import { View } from "./lib/view.svelte";
 
   type OpenMenu = { x: number; y: number; label: string; entries: MenuEntry[]; trigger: HTMLElement };
@@ -26,6 +27,7 @@
   let updating = $state(false);
   let dragged = $state<string[] | null>(null);
   let settingsOpen = $state(false);
+  let ownersOpen = $state<{ assign: string[] | null } | null>(null);
   let version = $state("");
   let menu = $state<OpenMenu | null>(null);
   let filterField = $state<HTMLInputElement | null>(null);
@@ -249,6 +251,37 @@
     }
   }
 
+  async function ownerChange(work: () => Promise<OwnerBook>): Promise<string | null> {
+    try {
+      applyOwners(await work());
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  function addOwner(name: string, webhook: string | null): Promise<string | null> {
+    const assign = ownersOpen?.assign ?? null;
+    return ownerChange(async () => {
+      const book = await ipc.addOwner(name, webhook);
+      return assign ? ipc.assignOwner(assign, name) : book;
+    });
+  }
+
+  function editOwner(current: string, name: string, webhook: WebhookEdit): Promise<string | null> {
+    return ownerChange(() => ipc.editOwner(current, name, webhook));
+  }
+
+  function deleteOwner(name: string): Promise<string | null> {
+    return ownerChange(() => ipc.deleteOwner(name));
+  }
+
+  function openOwners(assign: string[] | null) {
+    clearNotice();
+    menu = null;
+    ownersOpen = { assign };
+  }
+
   function openOwnerMenu(scope: string[], x: number, y: number, trigger: HTMLElement) {
     const current = new Set(rows.filter((row) => scope.includes(row.cidr)).map((row) => row.owner));
     const shared = current.size === 1 ? [...current][0] : undefined;
@@ -265,11 +298,12 @@
           act: () => void assignOwner(scope, owner.name),
         })),
         {
-          label: owners.length === 0 ? "No owners yet" : "No owner",
+          label: "No owner",
           tone: "plain",
           disabled: shared === null,
           act: () => void assignOwner(scope, null),
         },
+        { label: "New owner…", tone: "plain", disabled: false, act: () => openOwners(scope) },
       ],
     };
   }
@@ -359,7 +393,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (settingsOpen || menu) {
+    if (settingsOpen || ownersOpen || menu) {
       return;
     }
     const modified = event.metaKey || event.ctrlKey;
@@ -474,6 +508,7 @@
     onPrevious={() => view.previousPage()}
     onNext={() => view.nextPage()}
     onSettings={openSettings}
+    onOwners={() => openOwners(null)}
     onRepository={() => void ipc.openRepository().catch(fail)}
   >
     {#snippet update()}
@@ -485,6 +520,16 @@
       />
     {/snippet}
   </BottomBar>
+  {#if ownersOpen}
+    <OwnersDialog
+      {owners}
+      adding={ownersOpen.assign !== null}
+      onAdd={addOwner}
+      onEdit={editOwner}
+      onDelete={deleteOwner}
+      onClose={() => (ownersOpen = null)}
+    />
+  {/if}
   {#if settingsOpen && sheet}
     <SettingsDialog {sheet} onSave={saveSettings} onClose={() => (settingsOpen = false)} />
   {/if}
