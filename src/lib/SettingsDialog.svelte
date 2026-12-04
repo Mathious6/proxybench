@@ -197,26 +197,6 @@
 </dialog>
 
 <style>
-  dialog {
-    width: 512px;
-    max-width: calc(100vw - 32px);
-    padding: 20px;
-    border: 1px solid var(--color-edge);
-    border-radius: var(--radius-control);
-    background: var(--color-surface);
-    color: var(--color-text);
-  }
-
-  dialog::backdrop {
-    background: rgb(16 16 16 / 0.8);
-  }
-
-  h2 {
-    margin: 0 0 16px;
-    font-size: var(--text-sm);
-    font-weight: 500;
-  }
-
   h3 {
     margin: 16px 0 8px;
     color: var(--color-faint);
@@ -363,31 +343,6 @@
     align-items: center;
     gap: 12px;
     margin-top: 20px;
-  }
-
-  .failure {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    margin: 0;
-    color: var(--color-bad);
-    font-size: var(--text-xs);
-  }
-
-  .failure-text {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .dot {
-    flex-shrink: 0;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--color-bad);
   }
 
   .actions {
