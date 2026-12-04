@@ -4,7 +4,7 @@ use crate::country::Country;
 use crate::health::Health;
 use crate::inventory::Bucket;
 use crate::measurement::Probe;
-use crate::tag::TagBook;
+use crate::notes::Notes;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,13 +18,13 @@ pub struct SubnetRow {
 }
 
 impl SubnetRow {
-    pub fn new(bucket: &Bucket, tags: &TagBook) -> Self {
+    pub fn new(bucket: &Bucket, notes: &Notes) -> Self {
         let cidr = bucket.subnet.cidr();
         Self {
             country: bucket.country.clone(),
             quantity: bucket.proxies.len(),
-            tags: tags
-                .get(bucket.subnet)
+            tags: notes
+                .tags(bucket.subnet)
                 .iter()
                 .map(|tag| tag.as_str().to_string())
                 .collect(),
@@ -34,10 +34,10 @@ impl SubnetRow {
         }
     }
 
-    pub fn list(buckets: &[Bucket], tags: &TagBook) -> Vec<Self> {
+    pub fn list(buckets: &[Bucket], notes: &Notes) -> Vec<Self> {
         buckets
             .iter()
-            .map(|bucket| Self::new(bucket, tags))
+            .map(|bucket| Self::new(bucket, notes))
             .collect()
     }
 }
@@ -97,28 +97,14 @@ mod tests {
         Bucket::new(subnet, vec![proxy], Country::parse("FR"))
     }
 
-    fn temp_tags() -> (std::path::PathBuf, TagBook) {
-        let dir = std::env::temp_dir().join(format!(
-            "proxybench-wire-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let book = TagBook::load(dir.join("tags.json")).unwrap();
-        (dir, book)
-    }
-
     #[test]
     fn row_serializes_camel_case_with_nullable_results() {
-        let (dir, mut tags) = temp_tags();
-        tags.set(
+        let mut notes = Notes::default();
+        notes.set_tags(
             Subnet::parse_cidr("192.0.2.0/24").unwrap(),
             vec![Tag::parse("isp").unwrap()],
-        )
-        .unwrap();
-        let row = SubnetRow::new(&bucket(), &tags);
+        );
+        let row = SubnetRow::new(&bucket(), &notes);
         let json = serde_json::to_value(&row).unwrap();
         assert_eq!(
             json,
@@ -131,18 +117,15 @@ mod tests {
                 "probe": null
             })
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn row_carries_health_and_probe() {
-        let (dir, tags) = temp_tags();
         let mut checked = bucket();
         checked.health = Some(Health::new(1, 1, crate::failure::Failures::default(), 9));
-        let json = serde_json::to_value(SubnetRow::new(&checked, &tags)).unwrap();
+        let json = serde_json::to_value(SubnetRow::new(&checked, &Notes::default())).unwrap();
         assert_eq!(json["health"]["status"], "alive");
         assert_eq!(json["health"]["at"], 9);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
