@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::secure_file;
+use crate::subnet::Subnet;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Tag(String);
@@ -29,7 +30,7 @@ struct Disk {
 
 pub struct TagBook {
     path: PathBuf,
-    tags: HashMap<String, Vec<Tag>>,
+    tags: HashMap<Subnet, Vec<Tag>>,
 }
 
 impl TagBook {
@@ -44,16 +45,19 @@ impl TagBook {
         }
     }
 
-    pub fn get(&self, cidr: &str) -> Vec<Tag> {
-        self.tags.get(cidr).cloned().unwrap_or_default()
+    pub fn get(&self, subnet: Subnet) -> &[Tag] {
+        self.tags
+            .get(&subnet)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
-    pub fn set(&mut self, cidr: String, tags: Vec<Tag>) -> Result<(), String> {
+    pub fn set(&mut self, subnet: Subnet, tags: Vec<Tag>) -> Result<(), String> {
         let mut next = self.tags.clone();
         if tags.is_empty() {
-            next.remove(&cidr);
+            next.remove(&subnet);
         } else {
-            next.insert(cidr, unique(tags));
+            next.insert(subnet, unique(tags));
         }
         write(&self.path, &next)?;
         self.tags = next;
@@ -74,32 +78,32 @@ fn unique(tags: Vec<Tag>) -> Vec<Tag> {
     seen
 }
 
-fn read(path: &Path) -> Result<HashMap<String, Vec<Tag>>, std::io::Error> {
+fn read(path: &Path) -> Result<HashMap<Subnet, Vec<Tag>>, std::io::Error> {
     let bytes = fs::read(path)?;
     let disk: Disk = serde_json::from_slice(&bytes)
         .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, err))?;
     Ok(disk
         .tags
         .into_iter()
-        .map(|(cidr, values)| {
-            (
-                cidr,
+        .filter_map(|(cidr, values)| {
+            Some((
+                Subnet::parse_cidr(&cidr)?,
                 values
                     .into_iter()
                     .filter_map(|value| Tag::parse(&value))
                     .collect(),
-            )
+            ))
         })
         .collect())
 }
 
-fn write(path: &Path, tags: &HashMap<String, Vec<Tag>>) -> Result<(), String> {
+fn write(path: &Path, tags: &HashMap<Subnet, Vec<Tag>>) -> Result<(), String> {
     let disk = Disk {
         tags: tags
             .iter()
-            .map(|(cidr, values)| {
+            .map(|(subnet, values)| {
                 (
-                    cidr.clone(),
+                    subnet.cidr(),
                     values.iter().map(|tag| tag.0.clone()).collect(),
                 )
             })
@@ -147,17 +151,37 @@ mod tests {
     #[test]
     fn store_roundtrips_and_clears_empty() {
         let (dir, path) = temp_store();
+        let tagged = Subnet::parse_cidr("192.0.2.0/24").unwrap();
+        let other = Subnet::parse_cidr("198.51.100.0/24").unwrap();
         let mut store = TagBook::load(path.clone()).unwrap();
-        store
-            .set("192.0.2.0/24".into(), vec![Tag::parse("isp").unwrap()])
-            .unwrap();
+        store.set(tagged, vec![Tag::parse("isp").unwrap()]).unwrap();
         let reloaded = TagBook::load(path.clone()).unwrap();
-        assert_eq!(reloaded.get("192.0.2.0/24")[0].as_str(), "isp");
-        assert!(reloaded.get("198.51.100.0/24").is_empty());
+        assert_eq!(reloaded.get(tagged)[0].as_str(), "isp");
+        assert!(reloaded.get(other).is_empty());
         let mut store = TagBook::load(path.clone()).unwrap();
-        store.set("192.0.2.0/24".into(), vec![]).unwrap();
+        store.set(tagged, vec![]).unwrap();
         let cleared = TagBook::load(path).unwrap();
-        assert!(cleared.get("192.0.2.0/24").is_empty());
+        assert!(cleared.get(tagged).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_reads_the_stored_shape_and_skips_invalid_keys() {
+        let (dir, path) = temp_store();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            &path,
+            r#"{"tags":{"192.0.2.0/24":["isp"," ","eu"],"nope":["x"]}}"#,
+        )
+        .unwrap();
+        let store = TagBook::load(path).unwrap();
+        let tags: Vec<&str> = store
+            .get(Subnet::parse_cidr("192.0.2.0/24").unwrap())
+            .iter()
+            .map(Tag::as_str)
+            .collect();
+        assert_eq!(tags, vec!["isp", "eu"]);
+        assert_eq!(store.tags.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 

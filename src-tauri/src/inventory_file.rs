@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::country::Country;
 use crate::failure::Failures;
 use crate::health::Health;
 use crate::inventory::Bucket;
@@ -80,7 +81,7 @@ impl InventoryFile {
 fn encode_bucket(bucket: &Bucket) -> DiskBucket {
     DiskBucket {
         cidr: bucket.subnet.cidr(),
-        country: bucket.country.clone(),
+        country: bucket.country.as_deref().map(str::to_owned),
         proxies: bucket
             .proxies
             .iter()
@@ -166,7 +167,11 @@ fn decode_bucket(stored: DiskBucket) -> Option<Bucket> {
             .as_ref()
             .map(|probe| Health::new(probe.ok, probe.tested, Failures::default(), probe.at)),
     };
-    let mut bucket = Bucket::new(subnet, proxies, stored.country);
+    let mut bucket = Bucket::new(
+        subnet,
+        proxies,
+        stored.country.as_deref().and_then(Country::parse),
+    );
     bucket.probe = probe;
     bucket.health = health;
     Some(bucket)
@@ -244,7 +249,7 @@ mod tests {
             .iter()
             .filter_map(|source| parse_source(source, subnet))
             .collect();
-        Bucket::new(subnet, proxies, country.map(str::to_string))
+        Bucket::new(subnet, proxies, country.and_then(Country::parse))
     }
 
     fn sample_probe(ok: usize, tested: usize) -> Probe {

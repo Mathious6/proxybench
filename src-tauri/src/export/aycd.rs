@@ -45,13 +45,14 @@ pub fn render(listings: &[Listing]) -> Result<Artifact, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::country::Country;
     use crate::export::tests::{bucket, listings, tags};
 
     #[test]
     fn render_serializes_the_schema_with_categories_and_unique_v4_ids() {
         let mut first = bucket("192.0.2.10", 1);
         first.proxies[0].password = "secret:with:colons".into();
-        first.country = Some("fr".into());
+        first.country = Country::parse("fr");
         let mut second = bucket("198.51.100.10", 1);
         second.country = None;
         let buckets = [first, second];
