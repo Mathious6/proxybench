@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import BottomBar, { type Activity, type Notice } from "./lib/BottomBar.svelte";
+  import DropOverlay, { inspectDrop, type Drop } from "./lib/DropOverlay.svelte";
   import DropZone from "./lib/DropZone.svelte";
   import Menu, { type MenuEntry } from "./lib/Menu.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
@@ -23,7 +24,7 @@
   let busy = $state(false);
   let task = $state<string | null>(null);
   let updating = $state(false);
-  let hovering = $state(false);
+  let dragged = $state<string[] | null>(null);
   let settingsOpen = $state(false);
   let version = $state("");
   let menu = $state<OpenMenu | null>(null);
@@ -301,10 +302,22 @@
     };
   }
 
+  const blocker = $derived(task ?? (updating ? "Updating" : null));
+  const drop = $derived<Drop | null>(dragged && inspectDrop(dragged, blocker));
+
   function drag(event: DragDrop) {
-    hovering = event.kind === "over";
-    if (event.kind === "drop") {
-      void importPaths(event.paths);
+    if (event.kind === "enter") {
+      dragged = event.paths;
+    } else if (event.kind === "leave") {
+      dragged = null;
+    } else if (event.kind === "drop") {
+      const verdict = inspectDrop(event.paths, blocker);
+      dragged = null;
+      if (verdict.refusal) {
+        info(verdict.refusal);
+      } else {
+        void importPaths(event.paths);
+      }
     }
   }
 
@@ -391,9 +404,12 @@
     onExport={openExportMenu}
     onProbe={probeOrStop}
   />
+  {#if drop}
+    <DropOverlay {drop} />
+  {/if}
   <div class="content">
     {#if loaded && rows.length === 0}
-      <DropZone {hovering} disabled={!canImport} onOpen={() => void openFiles()} />
+      <DropZone disabled={!canImport} onOpen={() => void openFiles()} />
     {:else if loaded}
       <SubnetTable {view} checking={(cidr) => pending.has(cidr)} onMenu={openRowMenu} onTags={(cidr, tags) => void setTags(cidr, tags)} />
       {#if view.ordered.length === 0}
@@ -401,9 +417,6 @@
           <p>{view.query.trim() ? `No subnets match "${view.query.trim()}"` : `No ${view.status} subnets`}</p>
           <button type="button" class="button" onclick={() => view.clearFilter()}>Clear filter</button>
         </div>
-      {/if}
-      {#if hovering}
-        <div class="overlay">Drop to import</div>
       {/if}
     {/if}
   </div>
@@ -471,17 +484,5 @@
 
   .no-match p {
     margin: 0;
-  }
-
-  .overlay {
-    position: absolute;
-    inset: 8px var(--gutter);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border: 1px dashed var(--color-accent);
-    border-radius: var(--radius-control);
-    background: rgb(16 16 16 / 0.88);
-    color: var(--color-text);
   }
 </style>

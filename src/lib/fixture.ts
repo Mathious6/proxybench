@@ -329,23 +329,36 @@ export function fixtureBackend(): Backend {
       return () => located.delete(handler);
     },
     onDragDrop: async (handler) => {
+      let depth = 0;
+      const enter = (event: DragEvent) => {
+        event.preventDefault();
+        depth += 1;
+        if (depth === 1) {
+          const items = [...(event.dataTransfer?.items ?? [])];
+          handler({ kind: "enter", paths: items.map((item, index) => (item.type === "text/plain" ? `list-${index}.txt` : `file-${index}.${item.type.split("/")[1] || "bin"}`)) });
+        }
+      };
       const over = (event: DragEvent) => {
         event.preventDefault();
         handler({ kind: "over" });
       };
-      const leave = (event: DragEvent) => {
-        if (!event.relatedTarget) {
+      const leave = () => {
+        depth = Math.max(0, depth - 1);
+        if (depth === 0) {
           handler({ kind: "leave" });
         }
       };
       const drop = (event: DragEvent) => {
         event.preventDefault();
+        depth = 0;
         handler({ kind: "drop", paths: [...(event.dataTransfer?.files ?? [])].map((file) => file.name) });
       };
+      window.addEventListener("dragenter", enter);
       window.addEventListener("dragover", over);
       window.addEventListener("dragleave", leave);
       window.addEventListener("drop", drop);
       return () => {
+        window.removeEventListener("dragenter", enter);
         window.removeEventListener("dragover", over);
         window.removeEventListener("dragleave", leave);
         window.removeEventListener("drop", drop);

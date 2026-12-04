@@ -1,23 +1,17 @@
 <script lang="ts">
   let {
-    hovering,
     disabled,
     onOpen,
   }: {
-    hovering: boolean;
     disabled: boolean;
     onOpen: () => void;
   } = $props();
 </script>
 
-<section class="zone" class:hovering aria-label="Import proxies">
-  {#if hovering}
-    <p class="title">Drop to import</p>
-  {:else}
-    <p class="title">Drop .txt files or a folder</p>
-    <p class="format">host:port:user:pass</p>
-    <button type="button" class="button" {disabled} onclick={onOpen}>Open files</button>
-  {/if}
+<section class="zone" aria-label="Import proxies">
+  <p class="title">Drop .txt files or a folder</p>
+  <p class="format">host:port:user:pass</p>
+  <button type="button" class="button" {disabled} onclick={onOpen}>Open files</button>
 </section>
 
 <style>
@@ -31,10 +25,6 @@
     margin: var(--gutter);
     border: 1px dashed var(--color-edge);
     border-radius: var(--radius-control);
-  }
-
-  .hovering {
-    border-color: var(--color-accent);
   }
 
   p {
