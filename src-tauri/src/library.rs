@@ -1,11 +1,10 @@
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use crate::aycd;
 use crate::country;
-use crate::export;
+use crate::export::{self, ExportFormat, Exported};
 use crate::import;
-use crate::inventory::{self, Bucket};
+use crate::inventory;
 use crate::state::AppState;
 use crate::subnet::{self, Subnet};
 use crate::tag::Tag;
@@ -61,24 +60,12 @@ pub fn remove(state: &AppState, cidrs: Vec<String>) -> Result<Vec<SubnetRow>, St
     rows(state)
 }
 
-pub fn export_txt(
+pub fn export(
     state: &AppState,
+    format: ExportFormat,
     path: &Path,
     cidrs: Option<Vec<String>>,
-) -> Result<usize, String> {
-    let buckets = export_scope(state, cidrs)?;
-    export::write_dir(path, &buckets, &*state.tags()?)
-}
-
-pub fn export_aycd(
-    state: &AppState,
-    path: &Path,
-    cidrs: Option<Vec<String>>,
-) -> Result<usize, String> {
-    let buckets = export_scope(state, cidrs)?;
-    aycd::write(path, &buckets, &*state.tags()?)
-}
-
-fn export_scope(state: &AppState, cidrs: Option<Vec<String>>) -> Result<Vec<Bucket>, String> {
-    state.inventory()?.scope(cidrs)
+) -> Result<Exported, String> {
+    let buckets = state.inventory()?.scope(cidrs)?;
+    export::export(format, path, &buckets, &*state.tags()?)
 }

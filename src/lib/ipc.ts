@@ -80,6 +80,14 @@ export type RunSummary = {
   rows: SubnetRow[];
 };
 
+export type ExportFormat = "text" | "aycd";
+
+export type Destination = { kind: "folder" } | { kind: "file"; extension: string; defaultName: string };
+
+export type FormatSheet = { format: ExportFormat; label: string; destination: Destination };
+
+export type Exported = { proxies: number; file: string };
+
 export type DragDrop = { kind: "over" } | { kind: "leave" } | { kind: "drop"; paths: string[] };
 
 export type AvailableUpdate = {
@@ -97,13 +105,12 @@ export type Backend = {
   check: (cidrs: string[] | null) => Promise<RunSummary>;
   probe: (cidrs: string[] | null) => Promise<RunSummary>;
   stop: () => Promise<void>;
-  exportTxt: (path: string, cidrs: string[] | null) => Promise<number>;
-  exportAycd: (path: string, cidrs: string[] | null) => Promise<number>;
+  exportFormats: () => Promise<FormatSheet[]>;
+  export: (format: ExportFormat, path: string, cidrs: string[] | null) => Promise<Exported>;
   onProgress: (handler: (progress: RunProgress) => void) => Promise<() => void>;
   onDragDrop: (handler: (event: DragDrop) => void) => Promise<() => void>;
   pickFiles: () => Promise<string[] | null>;
-  pickFolder: () => Promise<string | null>;
-  pickAycdFile: () => Promise<string | null>;
+  pickDestination: (sheet: FormatSheet) => Promise<string | null>;
   version: () => Promise<string>;
   openRepository: () => Promise<void>;
   findUpdate: () => Promise<AvailableUpdate | null>;
@@ -121,8 +128,8 @@ const tauriBackend: Backend = {
   check: (cidrs) => invoke("check", { cidrs }),
   probe: (cidrs) => invoke("probe", { cidrs }),
   stop: () => invoke("stop"),
-  exportTxt: (path, cidrs) => invoke("export_txt", { path, cidrs }),
-  exportAycd: (path, cidrs) => invoke("export_aycd", { path, cidrs }),
+  exportFormats: () => invoke("export_formats"),
+  export: (format, path, cidrs) => invoke("export", { format, path, cidrs }),
   onProgress: (handler) => listen<RunProgress>("run-progress", (event) => handler(event.payload)),
   onDragDrop: (handler) =>
     getCurrentWebview().onDragDropEvent((event) => {
@@ -142,16 +149,17 @@ const tauriBackend: Backend = {
     }
     return Array.isArray(picked) ? picked : [picked];
   },
-  pickFolder: async () => {
-    const picked = await open({ directory: true });
+  pickDestination: async ({ label, destination }) => {
+    if (destination.kind === "file") {
+      return save({
+        title: `Export ${label}`,
+        defaultPath: destination.defaultName,
+        filters: [{ name: label, extensions: [destination.extension] }],
+      });
+    }
+    const picked = await open({ directory: true, title: `Export ${label}` });
     return Array.isArray(picked) ? (picked[0] ?? null) : picked;
   },
-  pickAycdFile: () =>
-    save({
-      title: "Export AYCD JSON",
-      defaultPath: "proxybench-aycd.json",
-      filters: [{ name: "AYCD JSON", extensions: ["json"] }],
-    }),
   version: () => getVersion(),
   openRepository: () => openUrl(REPOSITORY),
   findUpdate: async () => {
