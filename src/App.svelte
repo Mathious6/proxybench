@@ -21,7 +21,6 @@
   let formats = $state<FormatSheet[]>([]);
   let activity = $state<Activity | null>(null);
   let notice = $state<Notice | null>(null);
-  let busy = $state(false);
   let task = $state<string | null>(null);
   let updating = $state(false);
   let dragged = $state<string[] | null>(null);
@@ -38,7 +37,7 @@
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   const probing = $derived(activity?.kind === "probe");
-  const idle = $derived(!busy && !updating);
+  const idle = $derived(task === null && !updating);
   const canImport = $derived(idle);
   const canExport = $derived(idle && rows.length > 0);
   const canEdit = $derived(idle && activity === null);
@@ -66,7 +65,6 @@
   }
 
   async function act(label: string, work: () => Promise<void>) {
-    busy = true;
     task = label;
     clearNotice();
     try {
@@ -74,7 +72,6 @@
     } catch (error) {
       fail(error);
     } finally {
-      busy = false;
       task = null;
     }
   }
@@ -440,7 +437,7 @@
   >
     {#snippet update()}
       <UpdateControl
-        disabled={activity !== null || busy}
+        disabled={activity !== null || task !== null}
         onBusy={(value) => (updating = value)}
         onInfo={info}
         onError={fail}
